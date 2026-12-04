@@ -1,6 +1,8 @@
 // Drives the phone page in Playwright's Chromium for test_e2e_browser.py.
-// node e2e_driver.cjs '<json: {url, video, timeoutS, headless, verbose, screenshot}>'  -> JSON result on the last stdout line.
+// node e2e_driver.cjs '<json: {url, video, pyodideDir, timeoutS, headless, verbose, screenshot}>'  -> JSON result on the last stdout line.
 "use strict";
+const fs = require("fs");
+const path = require("path");
 const { chromium } = require("playwright");
 
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
@@ -10,11 +12,19 @@ const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
   const browser = await chromium.launch({ headless: a.headless !== false, args: ["--autoplay-policy=no-user-gesture-required"] });
   const ctx = await browser.newContext({ viewport: { width: 412, height: 860 }, isMobile: true, hasTouch: true });
   const external = [];
-  // Nothing may leave the mock WLED except Pyodide from the CDN (when the mock doesn't serve it).
-  // (Playwright doesn't see a Web Worker's requests: the worker's are checked by the mock instead.)
+  // Pyodide from a local copy if given, else from the CDN; nothing else may leave the mock WLED
+  // (other attempts are recorded and aborted).
   await ctx.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => {
     const u = route.request().url();
-    if (u.startsWith(PYODIDE)) return route.continue();
+    if (u.startsWith(PYODIDE)) {
+      if (!a.pyodideDir) return route.continue();
+      const f = path.join(a.pyodideDir, path.basename(new URL(u).pathname));
+      if (fs.existsSync(f)) {
+        const ct = f.endsWith(".wasm") ? "application/wasm" : /\.m?js$/.test(f) ? "text/javascript" :
+          f.endsWith(".json") ? "application/json" : "application/octet-stream";
+        return route.fulfill({ path: f, headers: { "content-type": ct, "access-control-allow-origin": "*" } });
+      }
+    }
     external.push(u);
     return route.abort();
   });

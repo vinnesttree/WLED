@@ -101,8 +101,8 @@ angle, status).
   account; with mirroring, the first half is used).
 * RAM: rendering needs about `segment length × 40` bytes of heap (plus the effect's own buffers),
   playback from LittleFS about `length × 6` bytes. 2048-LED segments on boards without PSRAM are tight.
-* While the pattern runs, saving the LED settings would store the scan's temporary frame rate (1) and
-  gamma (off): change settings after stopping the pattern.
+* Settings saved while the pattern runs keep your own frame rate, gamma and white balance (the usermod
+  puts them back into the saved config); the pattern itself runs with gamma off at 1 fps between slot changes.
 * **Flash wear**: without PSRAM every (re-)render writes the loop (up to `max_cache_kb`) to LittleFS.
   Renders are debounced, and identical settings are never rendered twice, but sweeping sliders on a
   3D effect for a long time wears the flash. Boards with PSRAM do not write the cache to flash.

@@ -8,9 +8,11 @@
 2. Builds the page exactly as the firmware embeds it (tools/embed_assets.py -> vol_assets.h) and
    serves it from a mock WLED (Python stdlib): /vol (gzipped), /json/info, /vol/state, /vol/scan,
    /vol/map, and the device copies /vol/py.zip and /vol/kernels.wasm from assets/ (so the test
-   doesn't depend on the assets being pushed). With --pyodide, Pyodide is served by the mock too
-   (the only change to the page: its Pyodide URL is pointed at the mock, because Playwright can't
-   route a Web Worker's requests); else it comes from the CDN. No other external request is allowed.
+   doesn't depend on the assets being pushed). The page is served byte for byte as embedded.
+   With --pyodide, the browser's requests for Pyodide's CDN URL are answered from that local copy
+   (Playwright routing), else they go to the CDN. Any other
+   external request is aborted and fails the test (with --no-kernels, the expected attempt to fetch
+   the kernels from jsDelivr is allowed and aborted).
 3. Drives the page: Start pattern, choose the video, wait for the map, Save to WLED. Checks the
    pattern calls and decodes the posted VMAP map: measured LEDs vs the simulator's truth after a
    similarity alignment.
@@ -73,12 +75,9 @@ def page_from_header(h: Path) -> bytes:
     return bytes(int(x, 16) for x in re.findall(r"0x[0-9a-f]{2}", body))
 
 
-PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
-
-
 class MockWled:
-    def __init__(self, n: int, page_gz: bytes, assets: Path, pyodide: Path | None = None):
-        self.n, self.page_gz, self.assets, self.pyodide = n, page_gz, assets, pyodide
+    def __init__(self, n: int, page_gz: bytes, assets: Path, kernels: bool = True):
+        self.n, self.page_gz, self.assets, self.kernels = n, page_gz, assets, kernels
         self.scan_calls: list[dict] = []
         self.maps: list[bytes] = []
         self.requests: list[str] = []
@@ -110,16 +109,9 @@ class MockWled:
                     self._json({"name": "Mock WLED", "ver": "0.16", "leds": {"count": mock.n}})
                 elif p == "/vol/state":
                     self._json(mock.state())
-                elif p.startswith("/pyodide/") and mock.pyodide:
-                    f = mock.pyodide / p.rsplit("/", 1)[1]
-                    if not f.is_file():
-                        return self._send(404, b"not found", "text/plain")
-                    ct = {".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript",
-                          ".json": "application/json"}.get(f.suffix, "application/octet-stream")
-                    self._send(200, f.read_bytes(), ct)
                 elif p in ("/vol/py.zip", "/vol/kernels.wasm"):
                     f = mock.assets / ("py_bundle.zip" if p.endswith("zip") else "treelights_native.wasm")
-                    if f.exists():
+                    if f.exists() and (mock.kernels or f.suffix != ".wasm"):
                         self._send(200, f.read_bytes(), "application/octet-stream")
                     else:
                         self._send(404, b"not found", "text/plain")
@@ -146,11 +138,6 @@ class MockWled:
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.httpd.server_address[1]
-        if pyodide:
-            html = gzip.decompress(page_gz).decode()
-            assert PYODIDE_CDN in html
-            html = html.replace(PYODIDE_CDN, f"http://127.0.0.1:{self.port}/pyodide/")
-            self.page_gz = embed_assets.gzip_bytes(html.encode())
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def state(self) -> dict:
@@ -179,10 +166,10 @@ def run(a) -> int:
     info = embed_assets.build(UMDIR)
     page_gz = page_from_header(Path(info["header"]))
     assert gzip.decompress(page_gz).startswith(b"<!DOCTYPE html>")
-    mock = MockWled(a.n, page_gz, UMDIR / "assets", Path(a.pyodide) if a.pyodide else None)
+    mock = MockWled(a.n, page_gz, UMDIR / "assets", kernels=not a.no_kernels)
     print(f"page {info['gz_bytes']} bytes gzipped; mock WLED on port {mock.port}")
     args = {"url": f"http://127.0.0.1:{mock.port}/vol", "video": str(video), "timeoutS": a.timeout,
-            "headless": True, "verbose": a.verbose,
+            "pyodideDir": a.pyodide, "headless": True, "verbose": a.verbose,
             "screenshot": str(work / "result.png")}
     env = dict(os.environ)
     node_path = subprocess.run(["npm", "root", "-g"], capture_output=True, text=True).stdout.strip()
@@ -203,8 +190,9 @@ def run(a) -> int:
     fails = []
     if r.get("error"):
         fails.append(f"page error: {r['error']}")
-    if r.get("external"):
-        fails.append(f"unexpected external requests: {r['external'][:5]}")
+    ext = [u for u in r.get("external", []) if not (a.no_kernels and u == info["base_url"] + "treelights_native.wasm")]
+    if ext:
+        fails.append(f"unexpected external requests: {ext[:5]}")
     T = r.get("T") or {}
     print("engine:", r.get("engine"), "|", (r.get("pwarn") or "").strip())
     print("frames:", r.get("frames"))
@@ -214,6 +202,8 @@ def run(a) -> int:
               f"identify+solve {T.get('solve_s', 0):.1f} s, total {(T.get('done', 0) - T.get('start', 0)) / 1000:.1f} s")
     if [c.get("on") for c in mock.scan_calls] != [True, False]:
         fails.append(f"pattern calls {mock.scan_calls}")
+    if a.no_kernels and "Python only" not in (r.get("engine") or ""):
+        fails.append("the page didn't report the missing kernels")
     if not any(q == "GET /vol/py.zip" for q in mock.requests):
         fails.append("the page didn't try /vol/py.zip")
     if len(mock.maps) != 1:
@@ -236,6 +226,7 @@ def run(a) -> int:
             fails.append(f"position error median {med:.4f} max {mx:.4f}")
     mock.httpd.shutdown()
     if fails:
+        print("requests to the mock:", ", ".join(mock.requests[-30:]))
         print("FAIL:\n  " + "\n  ".join(fails))
         return 1
     print("PASS")
@@ -251,6 +242,8 @@ def main(argv=None) -> int:
     ap.add_argument("--duration", type=float, default=45.0)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--timeout", type=float, default=1500)
+    ap.add_argument("--no-kernels", action="store_true", help="the device has no kernels (and the CDN is unreachable): "
+                    "the page must fall back to plain Python and say so")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args(argv)
     sys.path.insert(0, str(Path(a.treelights) / "server"))

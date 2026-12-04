@@ -25,7 +25,7 @@ ol,ul{margin:6px 0;padding-left:20px}
 .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bar{height:10px;background:var(--c3);border-radius:5px;overflow:hidden;margin:8px 0}
 .bar i{display:block;height:100%;width:0;background:var(--a);transition:width .2s}
-.msg{border-radius:8px;padding:8px 10px;margin:8px 0;white-space:pre-wrap}
+.msg{border-radius:8px;padding:8px 10px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .err{background:#4a1b16;color:#fcc}
 .warn{background:#4a3d12;color:#fe9}
 .ok{background:#173d1f;color:#bfb}
@@ -50,6 +50,7 @@ video{width:100%;max-height:30vh;border-radius:8px;background:#000}
 <li>Start the pattern: the lights blink green.</li>
 <li>Record a video walking slowly <b>once around</b> the tree, about 60&nbsp;s, at a steady distance.</li>
 <li>Keep the <b>whole tree</b> in the picture and in the centre; hold the phone steady.</li>
+<li>Set the camera to <b>1080p, 30&nbsp;fps</b> (not 4K, no HDR or night mode).</li>
 </ol>
 <div class="row"><span>Brightness</span><b id="lv">48</b><span class="sub" id="lvcap"></span></div>
 <input type="range" id="lvl" min="6" max="255" value="48">
@@ -62,7 +63,7 @@ video{width:100%;max-height:30vh;border-radius:8px;background:#000}
 <label class="btn p">Record walk<input type="file" id="frec" accept="video/*" capture="environment"></label>
 <label class="btn">Choose a video<input type="file" id="fpick" accept="video/*"></label>
 </div>
-<div class="row sub"><label><input type="checkbox" id="full"> Full resolution (slower)</label>
+<div class="row sub"><label><input type="checkbox" id="fast"> Faster, less accurate (1280 px)</label>
 <label>Tree height <input type="number" id="hcm" min="20" max="3000" placeholder="cm"> cm (optional)</label></div>
 </div>
 
@@ -98,22 +99,22 @@ async function getAsset(origin, local, remote, sha, what) {
     if (!urls[i] || urls[i].indexOf("__") >= 0) continue;
     try {
       var r = await fetch(urls[i], {cache: "no-cache"});
-      if (!r.ok) { why.push(urls[i] + ": HTTP " + r.status); continue; }
+      if (!r.ok) { why.push((i ? "internet" : "WLED") + ": HTTP " + r.status); continue; }
       var b = new Uint8Array(await r.arrayBuffer());
       if (sha && sha.indexOf("__") < 0) {
         var h = await sha256hex(b);
-        if (h !== sha) { why.push(urls[i] + ": checksum mismatch"); continue; }
+        if (h !== sha) { why.push((i ? "internet" : "WLED") + ": wrong checksum"); continue; }
       }
       post({type: "log", msg: what + " from " + (i ? "the internet" : "WLED") + " (" + (b.length >> 10) + " KB)"});
       return b;
-    } catch (e) { why.push(urls[i] + ": " + e.message); }
+    } catch (e) { why.push((i ? "internet" : "WLED") + ": " + e.message); }
   }
   throw new Error("Couldn't load the " + what + ": " + why.join("; "));
 }
 async function init(c) {
   post({type: "log", msg: "Loading Python…"});
-  importScripts(c.pyodide + "pyodide.js");
-  py = await loadPyodide({indexURL: c.pyodide});
+  // A module worker: Pyodide 0.28+ doesn't run in classic workers (importScripts).
+  py = await (await import(c.pyodide + "pyodide.mjs")).loadPyodide({indexURL: c.pyodide});
   post({type: "log", msg: "Loading numpy, scipy, OpenCV…"});
   await py.loadPackage(["numpy", "scipy", "opencv-python"]);
   var zip = await getAsset(c.origin, "/vol/py.zip", c.base + "py_bundle.zip", c.shaZip, "TreeLights code");
@@ -198,7 +199,7 @@ function kv(el, rows) { el.innerHTML = ""; rows.forEach(function (r) { var a = d
 async function api(path, opt) {
   var r = await fetch(path, opt);
   if (!r.ok) { var t = ""; try { t = await r.text(); } catch (e) {} throw new Error(path + ": HTTP " + r.status + (t ? " " + t.slice(0, 200) : "")); }
-  return r.headers.get("content-type").indexOf("json") >= 0 ? r.json() : r.text();
+  return /json/.test(r.headers.get("content-type") || "") ? r.json() : r.text();
 }
 function jpost(path, o) { return api(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(o)}); }
 
@@ -237,7 +238,7 @@ function startWorker() {
   if (ready) return ready;
   var src = $("wk").textContent.replace("SHA256FN", function () { return sha256hex.toString(); })
     .replace("PYCODE", function () { return JSON.stringify($("pyc").textContent); });
-  wk = new Worker(URL.createObjectURL(new Blob([src], {type: "text/javascript"})));
+  wk = new Worker(URL.createObjectURL(new Blob([src], {type: "text/javascript"})), {type: "module"});
   var res, rej;
   ready = new Promise(function (a, b) { res = a; rej = b; });
   ready.catch(function () {});
@@ -258,9 +259,10 @@ function startWorker() {
   return ready;
 }
 function fail(msg) {
-  if (/memory|RangeError|allocat/i.test(msg)) msg += "\nThe phone ran out of memory: try again without “Full resolution”, close other tabs, or record a shorter walk.";
+  if (/memory|RangeError|allocat/i.test(msg)) msg += "\nThe phone ran out of memory: try again with “Faster, less accurate”, record at 1080p (not 4K), close other tabs, or record a shorter walk.";
   if (/wasn't found|pattern wasn/.test(msg)) msg += "\nWas the pattern running while you recorded, with the whole tree in the picture?";
   err(msg); busy = false; keepAwake(false);
+  if (wk) { wk.terminate(); wk = null; ready = null; }  // start afresh next time (frees the memory)
   var v = $("vid"); v.pause();
 }
 function setP(frac, txt) { if (txt) $("ptxt").textContent = txt; if (frac != null) $("pbar").style.width = (100 * Math.min(1, frac)).toFixed(1) + "%"; }
@@ -298,7 +300,8 @@ async function onFile(f) {
   v.muted = true; v.playbackRate = 1; v.loop = false;
   v.onerror = function () { fail("This video can't be played in the browser (format not supported?)."); };
   v.onloadedmetadata = function () {
-    var maxW = $("full").checked ? 1920 : 1280, s = Math.min(1, maxW / v.videoWidth);
+    // A 1080p recording is kept at full size: downscaling it loses the LEDs' dim slots (TreeLights §7.9).
+    var maxL = $("fast").checked ? 1280 : 1920, s = Math.min(1, maxL / Math.max(v.videoWidth, v.videoHeight));
     V.w = Math.round(v.videoWidth * s); V.h = Math.round(v.videoHeight * s); V.dur = v.duration;
     if (!V.w || !V.h) return fail("The video has no picture.");
     V.cv.width = V.w; V.cv.height = V.h;

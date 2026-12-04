@@ -585,6 +585,19 @@ void VolumetricUsermod::addToJsonInfo(JsonObject& root) {
 }
 
 void VolumetricUsermod::addToConfig(JsonObject& root) {
+  if (scan.on && pDoc) {
+    // Settings saved while the pattern runs: serializeConfig() has already written the scan's temporary
+    // frame rate, gamma and white balance into the same document (cfg.cpp), so put the user's own values
+    // back. `root` is that document's "um" object when the config is being written to /cfg.json.
+    JsonObject doc = pDoc->as<JsonObject>();
+    JsonObject um = doc["um"];
+    if (!um.isNull() && um == root) {
+      JsonObject led = doc["hw"]["led"];
+      if (!led.isNull()) { led["fps"] = scan.fps; led["cct"] = scan.correctWB; }
+      JsonObject gc = doc["light"]["gc"];
+      if (!gc.isNull()) gc["col"] = scan.gamma ? gammaCorrectVal : 1.0f;
+    }
+  }
   JsonObject top = root.createNestedObject(FPSTR(NAME));
   top[F("level")] = cfgLevel;
   top[F("cache_fps")] = cfgFps;
