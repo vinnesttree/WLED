@@ -1,6 +1,6 @@
 {
-  "treelights_commit": "7b38e83eaeca9912f5f89f983540b87f4810d203",
-  "treelights_dirty": true,
+  "treelights_commit": "292a026b8029bea2d7a9f6789bd477bed6cdd72f",
+  "treelights_dirty": false,
   "modules": [
     "treelights/__init__.py",
     "treelights/detection/__init__.py",
@@ -35,16 +35,17 @@
     "treelights/walk/process.py",
     "treelights/walk/timing.py",
     "treelights/walk/tracking.py",
-    "treelights/wled_volumetric.py"
+    "treelights/wled_volumetric.py",
+    "treelights_native.py"
   ],
   "files": {
     "py_bundle.zip": {
-      "sha256": "e2a1f3aff8d96207ace559f14557855419ecff9f47c17f28bb13909b7ef53ed3",
-      "size": 103570
+      "sha256": "079267aa24c04df7afcc4b8fc0fdb37330edc932ac04f8233b3e4b0e8a8ebdf1",
+      "size": 106462
     },
     "treelights_native.wasm": {
-      "sha256": "e434537ea380f6ccfd940e05a1c0df92b5cb815de42d6d4872caaf6f05b4f4c2",
-      "size": 240105
+      "sha256": "eaec79e7383455608a75c8a3763b3fb5d5dea97d1cd44f61b0f60e516e16413a",
+      "size": 240106
     }
   }
 }
