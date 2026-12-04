@@ -26,7 +26,8 @@ class Effect {
  public:
   virtual ~Effect() {}
   // first = index of the segment's first LED in Geom; len = segment length. seed: deterministic RNG seed.
-  // The Geom arrays must stay valid until the effect is destroyed; Params and Palette are copied.
+  // The Geom struct itself and the arrays it points to must stay valid until the effect is destroyed
+  // (effects keep a pointer to the Geom); Params and Palette are copied.
   virtual void setup(const Geom& g, uint16_t first, uint16_t len, const Params& p, const Palette& pal, uint32_t seed) = 0;
   // T = effect time (already speed-scaled), dt = T step since the previous call. out: len*3 floats 0..1.
   // Called with strictly increasing T from 0 during one pre-render.

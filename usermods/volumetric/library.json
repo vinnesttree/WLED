@@ -1,0 +1,8 @@
+{
+  "name": "volumetric",
+  "build": {
+    "libArchive": false,
+    "extraScript": "tools/embed_assets.py",
+    "srcFilter": ["+<*.cpp>", "+<fx/*.cpp>"]
+  }
+}
