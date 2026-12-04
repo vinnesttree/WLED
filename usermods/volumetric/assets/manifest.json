@@ -1,0 +1,50 @@
+{
+  "treelights_commit": "7b38e83eaeca9912f5f89f983540b87f4810d203",
+  "treelights_dirty": true,
+  "modules": [
+    "treelights/__init__.py",
+    "treelights/detection/__init__.py",
+    "treelights/detection/binary.py",
+    "treelights/detection/detector.py",
+    "treelights/effects/__init__.py",
+    "treelights/effects/base.py",
+    "treelights/effects/basic.py",
+    "treelights/effects/drawing.py",
+    "treelights/effects/gift.py",
+    "treelights/effects/noise.py",
+    "treelights/effects/palettes.py",
+    "treelights/effects/surface.py",
+    "treelights/effects/volumetric.py",
+    "treelights/native.py",
+    "treelights/progress.py",
+    "treelights/reconstruction/__init__.py",
+    "treelights/reconstruction/camera.py",
+    "treelights/reconstruction/chain.py",
+    "treelights/reconstruction/fill.py",
+    "treelights/reconstruction/geometry.py",
+    "treelights/reconstruction/hypotheses.py",
+    "treelights/reconstruction/orient.py",
+    "treelights/reconstruction/sfm.py",
+    "treelights/reconstruction/solve.py",
+    "treelights/walk/__init__.py",
+    "treelights/walk/blobs.py",
+    "treelights/walk/decode.py",
+    "treelights/walk/gyro.py",
+    "treelights/walk/pattern.py",
+    "treelights/walk/pipeline.py",
+    "treelights/walk/process.py",
+    "treelights/walk/timing.py",
+    "treelights/walk/tracking.py",
+    "treelights/wled_volumetric.py"
+  ],
+  "files": {
+    "py_bundle.zip": {
+      "sha256": "e2a1f3aff8d96207ace559f14557855419ecff9f47c17f28bb13909b7ef53ed3",
+      "size": 103570
+    },
+    "treelights_native.wasm": {
+      "sha256": "e434537ea380f6ccfd940e05a1c0df92b5cb815de42d6d4872caaf6f05b4f4c2",
+      "size": 240105
+    }
+  }
+}

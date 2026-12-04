@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#111">
+<title>WLED 3D scan</title>
+<style>
+:root{--c1:#111;--c2:#222;--c3:#333;--c4:#444;--f:#fff;--d:#aaa;--a:#4af;--r:#e54;--g:#3c5;--y:#eb3}
+*{box-sizing:border-box}
+body{margin:0;background:var(--c1);color:var(--f);font:15px/1.45 Helvetica,Arial,sans-serif}
+main{max-width:560px;margin:0 auto;padding:12px}
+h1{font-size:20px;margin:6px 0 2px}
+h2{font-size:16px;margin:0 0 8px}
+.sub{color:var(--d);font-size:13px}
+.card{background:var(--c2);border-radius:12px;padding:12px 14px;margin:12px 0}
+.card.off{opacity:.45;pointer-events:none}
+button,.btn{display:inline-block;background:var(--c3);color:var(--f);border:0;border-radius:20px;padding:10px 18px;margin:4px 6px 4px 0;font:inherit;cursor:pointer;text-align:center}
+button.p,.btn.p{background:var(--a);color:#000;font-weight:bold}
+button:disabled{opacity:.4}
+input[type=file]{display:none}
+input[type=range]{width:100%}
+input[type=number]{width:90px;background:var(--c3);color:var(--f);border:0;border-radius:8px;padding:6px}
+ol,ul{margin:6px 0;padding-left:20px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bar{height:10px;background:var(--c3);border-radius:5px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;width:0;background:var(--a);transition:width .2s}
+.msg{border-radius:8px;padding:8px 10px;margin:8px 0;white-space:pre-wrap}
+.err{background:#4a1b16;color:#fcc}
+.warn{background:#4a3d12;color:#fe9}
+.ok{background:#173d1f;color:#bfb}
+.k{display:grid;grid-template-columns:auto auto;gap:2px 14px;font-size:14px}
+.k b{text-align:right}
+canvas#pv{width:100%;aspect-ratio:1;background:#000;border-radius:8px;touch-action:none}
+video{width:100%;max-height:30vh;border-radius:8px;background:#000}
+.chip{font-size:12px;background:var(--c4);border-radius:10px;padding:2px 8px}
+.h{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>3D scan</h1>
+<div class="sub" id="dev">Connecting…</div>
+<div id="err" class="msg err h"></div>
+
+<div class="card" id="c1">
+<h2>1. Show the scan pattern</h2>
+<ol class="sub">
+<li>Dim the room: lamps off, curtains closed.</li>
+<li>Start the pattern: the lights blink green.</li>
+<li>Record a video walking slowly <b>once around</b> the tree, about 60&nbsp;s, at a steady distance.</li>
+<li>Keep the <b>whole tree</b> in the picture and in the centre; hold the phone steady.</li>
+</ol>
+<div class="row"><span>Brightness</span><b id="lv">48</b><span class="sub" id="lvcap"></span></div>
+<input type="range" id="lvl" min="6" max="255" value="48">
+<div class="row"><button class="p" id="bon">Start pattern</button><button id="boff">Stop pattern</button><span class="sub" id="pst"></span></div>
+</div>
+
+<div class="card" id="c2">
+<h2>2. Record the walk</h2>
+<div class="row">
+<label class="btn p">Record walk<input type="file" id="frec" accept="video/*" capture="environment"></label>
+<label class="btn">Choose a video<input type="file" id="fpick" accept="video/*"></label>
+</div>
+<div class="row sub"><label><input type="checkbox" id="full"> Full resolution (slower)</label>
+<label>Tree height <input type="number" id="hcm" min="20" max="3000" placeholder="cm"> cm (optional)</label></div>
+</div>
+
+<div class="card off" id="c3">
+<h2>3. Processing</h2>
+<div class="sub" id="ptxt">Waiting for a video.</div>
+<div class="bar"><i id="pbar"></i></div>
+<div class="k" id="pk"></div>
+<div id="pwarn" class="msg warn h"></div>
+<video id="vid" muted playsinline class="h"></video>
+<div class="row"><span class="chip" id="eng"></span></div>
+</div>
+
+<div class="card off" id="c4">
+<h2>4. Result</h2>
+<div class="k" id="rk"></div>
+<div id="rwarn" class="msg warn h"></div>
+<canvas id="pv" width="600" height="600"></canvas>
+<div class="sub">Drag to turn. Green: measured, cyan: seen once, orange: estimated.</div>
+<div class="row"><button class="p" id="bsave">Save to WLED</button><button id="bdl">Download map.json</button></div>
+<div id="rmsg" class="msg h"></div>
+</div>
+</main>
+
+<script id="wk" type="text/js-worker">
+"use strict";
+var py = null, fns = {}, chain = Promise.resolve();
+function post(m, tr) { self.postMessage(m, tr || []); }
+SHA256FN
+async function getAsset(origin, local, remote, sha, what) {
+  var urls = [origin + local, remote], why = [];
+  for (var i = 0; i < urls.length; i++) {
+    if (!urls[i] || urls[i].indexOf("__") >= 0) continue;
+    try {
+      var r = await fetch(urls[i], {cache: "no-cache"});
+      if (!r.ok) { why.push(urls[i] + ": HTTP " + r.status); continue; }
+      var b = new Uint8Array(await r.arrayBuffer());
+      if (sha && sha.indexOf("__") < 0) {
+        var h = await sha256hex(b);
+        if (h !== sha) { why.push(urls[i] + ": checksum mismatch"); continue; }
+      }
+      post({type: "log", msg: what + " from " + (i ? "the internet" : "WLED") + " (" + (b.length >> 10) + " KB)"});
+      return b;
+    } catch (e) { why.push(urls[i] + ": " + e.message); }
+  }
+  throw new Error("Couldn't load the " + what + ": " + why.join("; "));
+}
+async function init(c) {
+  post({type: "log", msg: "Loading Python…"});
+  importScripts(c.pyodide + "pyodide.js");
+  py = await loadPyodide({indexURL: c.pyodide});
+  post({type: "log", msg: "Loading numpy, scipy, OpenCV…"});
+  await py.loadPackage(["numpy", "scipy", "opencv-python"]);
+  var zip = await getAsset(c.origin, "/vol/py.zip", c.base + "py_bundle.zip", c.shaZip, "TreeLights code");
+  var native = false, why = "";
+  try {
+    if (!c.shaWasm || c.shaWasm.indexOf("__") >= 0) throw new Error("not included in this build");
+    var wb = await getAsset(c.origin, "/vol/kernels.wasm", c.base + "treelights_native.wasm", c.shaWasm, "kernels");
+    var mod = await WebAssembly.compile(wb), imp = {};
+    WebAssembly.Module.imports(mod).forEach(function (d) {
+      imp[d.module] = imp[d.module] || {};
+      if (d.kind === "function") imp[d.module][d.name] = function () { return 0; };
+    });
+    self.treelightsNative = (await WebAssembly.instantiate(mod, imp)).exports;
+  } catch (e) { why = e.message; }
+  py.unpackArchive(zip.buffer, "zip", {extractDir: "/tl"});
+  py.runPython(PYCODE);
+  ["start", "add", "process"].forEach(function (k) { fns[k] = py.globals.get(k); });
+  var nat = py.globals.get("NATIVE");
+  if (self.treelightsNative && !nat) why = py.globals.get("NATIVE_WHY");
+  post({type: "ready", native: !!nat, why: why});
+}
+function handle(m) {
+  if (m.cmd === "init") return init(m);
+  if (m.cmd === "start") { fns.start(m.n); return; }
+  if (m.cmd === "frame") {
+    var k = fns.add(m.t, new Uint8Array(m.buf), m.w, m.h);
+    post({type: "ack", blobs: k});
+    return;
+  }
+  if (m.cmd === "process") {
+    var t0 = Date.now(), last = 0;
+    var r = fns.process(m.height || 0, function (stage, frac, detail) {
+      var now = Date.now();
+      if (now - last > 150 || frac >= 1) { last = now; post({type: "progress", stage: stage, frac: frac, detail: detail}); }
+    });
+    var js = r.toJs ? r.toJs() : r, v = new Uint8Array(js[2]);
+    if (r.destroy) r.destroy();
+    post({type: "done", map: js[0], summary: js[1], vmap: v.buffer, ms: Date.now() - t0}, [v.buffer]);
+  }
+}
+self.onmessage = function (e) {
+  chain = chain.then(function () { return handle(e.data); }).catch(function (err) {
+    post({type: "error", msg: String(err && err.message || err)});
+  });
+};
+</script>
+<script id="pyc" type="text/x-python">
+import sys, json
+sys.path.insert(0, "/tl")
+import numpy as np
+NATIVE_WHY = ""
+try:
+    import treelights_native
+except Exception as e:
+    NATIVE_WHY = str(e)
+import treelights.native as _nat
+from treelights.wled_volumetric import PhoneScan, encode_map, summary, to_json
+from pyodide.ffi import to_js
+NATIVE = _nat.lib is not None
+scan = None
+def start(n):
+    global scan
+    scan = PhoneScan(int(n))
+def add(t, buf, w, h):
+    g = np.frombuffer(buf.to_py(), np.uint8).reshape(int(h), int(w))
+    return scan.add_frame(float(t), g)
+def process(height, prog):
+    m = scan.process(float(height) or None, progress=lambda s, f, d: prog(s, float(f), str(d)))
+    return to_js([to_json(m), json.dumps(summary(m)), memoryview(encode_map(m))])
+</script>
+<script>
+"use strict";
+var CFG = {base: "__ASSET_BASE__", shaZip: "__SHA_PYZIP__", shaWasm: "__SHA_WASM__",
+  pyodide: "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"};
+var $ = function (id) { return document.getElementById(id); };
+var st = null, wk = null, ready = null, busy = false, mapJson = null, vmap = null, wake = null, T = {};
+window.__vol = {phase: "idle", T: T};
+
+function show(el, on) { el.classList.toggle("h", !on); }
+function err(msg) { var e = $("err"); e.textContent = msg; show(e, !!msg); if (msg) { window.__vol.phase = "error"; window.__vol.error = msg; e.scrollIntoView(); } }
+function kv(el, rows) { el.innerHTML = ""; rows.forEach(function (r) { var a = document.createElement("span"), b = document.createElement("b"); a.textContent = r[0]; b.textContent = r[1]; el.appendChild(a); el.appendChild(b); }); }
+async function api(path, opt) {
+  var r = await fetch(path, opt);
+  if (!r.ok) { var t = ""; try { t = await r.text(); } catch (e) {} throw new Error(path + ": HTTP " + r.status + (t ? " " + t.slice(0, 200) : "")); }
+  return r.headers.get("content-type").indexOf("json") >= 0 ? r.json() : r.text();
+}
+function jpost(path, o) { return api(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(o)}); }
+
+function showState(s) {
+  st = s;
+  var sc = s.scan || {};
+  $("pst").textContent = sc.on ? "Pattern on" : "Pattern off";
+  $("lvcap").textContent = sc.level_max && sc.level_max < 255 ? "(max " + sc.level_max + " with the power limit)" : "";
+  var lv = $("lvl");
+  if (sc.level_max) lv.max = Math.max(6, sc.level_max);
+}
+async function refresh() {
+  try {
+    var info = await api("/json/info");
+    showState(await api("/vol/state"));
+    var m = st.map || {};
+    $("dev").textContent = (info.name || "WLED") + " · " + st.n + " LEDs · " +
+      (m.present ? "map saved (" + m.measured + " measured)" : "no 3D map yet");
+  } catch (e) { err("Can't reach the volumetric usermod: " + e.message); }
+}
+async function pattern(on) {
+  try {
+    showState(await jpost("/vol/scan", on ? {on: true, level: +$("lvl").value} : {on: false}));
+    if (on) startWorker();
+  } catch (e) {
+    err(on ? "Couldn't start the pattern (" + e.message + ")" + (/409/.test(e.message) ? ": stop the live/realtime source first." : "") : "Couldn't stop the pattern: " + e.message);
+  }
+}
+$("lvl").oninput = function () { $("lv").textContent = this.value; };
+$("lvl").onchange = function () { if (st && st.scan && st.scan.on) pattern(true); };
+$("bon").onclick = function () { pattern(true); };
+$("boff").onclick = function () { pattern(false); };
+
+/* ---- worker ---- */
+function startWorker() {
+  if (ready) return ready;
+  var src = $("wk").textContent.replace("SHA256FN", function () { return sha256hex.toString(); })
+    .replace("PYCODE", function () { return JSON.stringify($("pyc").textContent); });
+  wk = new Worker(URL.createObjectURL(new Blob([src], {type: "text/javascript"})));
+  var res, rej;
+  ready = new Promise(function (a, b) { res = a; rej = b; });
+  ready.catch(function () {});
+  wk.onerror = function (e) { var m = "The processing worker stopped: " + (e.message || "crashed (out of memory?)"); rej(new Error(m)); fail(m); };
+  wk.onmessage = function (e) {
+    var m = e.data;
+    if (m.type === "log") setP(null, m.msg);
+    else if (m.type === "ready") {
+      $("eng").textContent = m.native ? "Fast kernels (WebAssembly)" : "Python only";
+      if (!m.native) warnP("The fast kernels couldn't be loaded" + (m.why ? " (" + m.why + ")" : "") + "; processing in plain Python, which is slower.");
+      res(m);
+    } else if (m.type === "ack") onAck(m);
+    else if (m.type === "progress") onProg(m);
+    else if (m.type === "done") onDone(m);
+    else if (m.type === "error") { rej(new Error(m.msg)); fail(m.msg); }
+  };
+  wk.postMessage({cmd: "init", origin: location.origin, base: CFG.base, shaZip: CFG.shaZip, shaWasm: CFG.shaWasm, pyodide: CFG.pyodide});
+  return ready;
+}
+function fail(msg) {
+  if (/memory|RangeError|allocat/i.test(msg)) msg += "\nThe phone ran out of memory: try again without “Full resolution”, close other tabs, or record a shorter walk.";
+  if (/wasn't found|pattern wasn/.test(msg)) msg += "\nWas the pattern running while you recorded, with the whole tree in the picture?";
+  err(msg); busy = false; keepAwake(false);
+  var v = $("vid"); v.pause();
+}
+function setP(frac, txt) { if (txt) $("ptxt").textContent = txt; if (frac != null) $("pbar").style.width = (100 * Math.min(1, frac)).toFixed(1) + "%"; }
+function warnP(t) { var w = $("pwarn"); w.textContent = (w.classList.contains("h") ? "" : w.textContent + "\n") + t; show(w, true); }
+
+/* ---- keep the screen on ---- */
+async function keepAwake(on) {
+  try {
+    if (on && navigator.wakeLock && !wake) { wake = await navigator.wakeLock.request("screen"); return; }
+    if (!on && wake) { wake.release(); wake = null; }
+  } catch (e) { wake = null; }
+}
+
+/* ---- video -> frames ---- */
+var V = {posted: 0, acked: 0, last: -1, paused: false, ended: false, cv: null, cx: null, w: 0, h: 0, dur: 0, blobs: 0};
+async function onFile(f) {
+  if (!f || busy) return;
+  busy = true; err(""); show($("pwarn"), false);
+  $("c3").classList.remove("off"); $("c4").classList.add("off");
+  window.__vol.phase = "loading";
+  $("c3").scrollIntoView({behavior: "smooth"});
+  keepAwake(true);
+  try { if (!st || !st.n) await refresh(); } catch (e) {}
+  if (st && st.scan && st.scan.on) pattern(false);
+  if (!st || !st.n) return fail("Unknown LED count: is this a WLED with the volumetric usermod?");
+  var v = $("vid");
+  if (!("requestVideoFrameCallback" in HTMLVideoElement.prototype)) return fail("This browser can't read video frames (needs a recent Chrome).");
+  setP(0, "Loading the processing engine (first time: ~40 MB)…");
+  T.start = performance.now();
+  try { await startWorker(); } catch (e) { return; }
+  T.ready = performance.now();
+  wk.postMessage({cmd: "start", n: st.n});
+  V = {posted: 0, acked: 0, last: -1, paused: false, ended: false, cv: document.createElement("canvas"), w: 0, h: 0, dur: 0, blobs: 0};
+  v.src = URL.createObjectURL(f);
+  v.muted = true; v.playbackRate = 1; v.loop = false;
+  v.onerror = function () { fail("This video can't be played in the browser (format not supported?)."); };
+  v.onloadedmetadata = function () {
+    var maxW = $("full").checked ? 1920 : 1280, s = Math.min(1, maxW / v.videoWidth);
+    V.w = Math.round(v.videoWidth * s); V.h = Math.round(v.videoHeight * s); V.dur = v.duration;
+    if (!V.w || !V.h) return fail("The video has no picture.");
+    V.cv.width = V.w; V.cv.height = V.h;
+    V.cx = V.cv.getContext("2d", {willReadFrequently: true});
+    V.green = null;
+    show(v, true);
+    window.__vol.phase = "frames";
+    T.frames0 = performance.now();
+    v.requestVideoFrameCallback(onFrame);
+    v.play().catch(function (e) { fail("Couldn't play the video: " + e.message); });
+  };
+  v.onended = function () { V.ended = true; maybeProcess(); };
+}
+function onFrame(now, meta) {
+  var v = $("vid");
+  if (!busy) return;
+  if (meta.mediaTime > V.last) {
+    V.last = meta.mediaTime;
+    V.cx.drawImage(v, 0, 0, V.w, V.h);
+    var d = V.cx.getImageData(0, 0, V.w, V.h).data, n = V.w * V.h, g = new Uint8Array(n);
+    for (var i = 0, j = 1; i < n; i++, j += 4) g[i] = d[j];
+    wk.postMessage({cmd: "frame", t: meta.mediaTime, w: V.w, h: V.h, buf: g.buffer}, [g.buffer]);
+    V.posted++;
+    if (V.posted - V.acked > 6 && !v.paused) { V.paused = true; v.pause(); }
+  }
+  if (!V.ended) v.requestVideoFrameCallback(onFrame);
+}
+function onAck(m) {
+  V.acked++; V.blobs = m.blobs;
+  var v = $("vid");
+  if (V.paused && V.posted - V.acked <= 2) { V.paused = false; v.play().catch(function () {}); }
+  if (V.acked % 5 === 0 || V.ended) {
+    setP(0.6 * Math.min(1, v.currentTime / (V.dur || 1)), "Finding the lights in the video…");
+    kv($("pk"), [["Frames", V.acked + (V.dur ? " (" + v.currentTime.toFixed(0) + " of " + V.dur.toFixed(0) + " s)" : "")], ["Lights in the last frame", V.blobs], ["Size", V.w + "×" + V.h]]);
+  }
+  maybeProcess();
+}
+function maybeProcess() {
+  if (!V.ended || V.acked < V.posted || V.sent) return;
+  V.sent = true;
+  T.frames1 = performance.now();
+  if (V.acked < 30) return fail("Only " + V.acked + " frames could be read from the video.");
+  window.__vol.phase = "solve";
+  setP(0.6, "Identifying the lights…");
+  // A visible playing video keeps many phones awake where the Wake Lock API isn't available (plain HTTP).
+  var v = $("vid"); if (!wake) { v.loop = true; v.play().catch(function () {}); }
+  wk.postMessage({cmd: "process", height: +$("hcm").value || 0});
+}
+function onProg(m) {
+  if (m.stage === "decode") setP(0.6 + 0.25 * m.frac, "Identifying the lights… " + (m.detail || ""));
+  else setP(0.85 + 0.15 * m.frac, "Building the 3D map… " + (m.detail || ""));
+  if (m.stage === "decode" && /identified/.test(m.detail)) kv($("pk"), [["Frames", V.acked], ["Lights identified", m.detail.split(" ")[0]]]);
+}
+
+/* ---- result ---- */
+var PV = {pts: [], ay: 0.6, ax: 0.25, drag: null, raf: 0};
+function onDone(m) {
+  T.done = performance.now();
+  busy = false; keepAwake(false);
+  var v = $("vid"); v.loop = false; v.pause(); show(v, false);
+  mapJson = m.map; vmap = new Uint8Array(m.vmap);
+  var s = JSON.parse(m.summary), c = s.counts, n = s.n;
+  T.decode_s = (T.frames1 - T.frames0) / 1000; T.load_s = (T.ready - T.start) / 1000; T.solve_s = m.ms / 1000;
+  setP(1, "Done in " + ((T.done - T.start) / 1000).toFixed(0) + " s (loading " + T.load_s.toFixed(0) + " s, video " + T.decode_s.toFixed(0) + " s, map " + T.solve_s.toFixed(0) + " s).");
+  var pc = function (k) { return k + " (" + Math.round(100 * k / n) + "%)"; };
+  kv($("rk"), [["LEDs", n], ["Measured", pc(c.measured)], ["Seen once", pc(c.single_view)], ["Estimated", pc(c.estimated)], ["Not placed", pc(c.unknown)]]);
+  var w = s.warnings.slice();
+  if (c.measured < 0.5 * n) w.unshift("Only " + c.measured + " of " + n + " LEDs were measured. Try again in a darker room, walking slower, with the whole tree in the picture.");
+  $("rwarn").textContent = w.join("\n"); show($("rwarn"), w.length > 0);
+  $("c4").classList.remove("off"); $("c4").scrollIntoView({behavior: "smooth"});
+  var mp = JSON.parse(mapJson), P = [], lo = 1e9, hi = -1e9;
+  mp.leds.forEach(function (l) { if (l.p) { P.push(l); lo = Math.min(lo, l.p[1]); hi = Math.max(hi, l.p[1]); } });
+  var sp = Math.max(hi - lo, 1e-9);
+  PV.pts = P.map(function (l) { return [l.p[0] / sp, (l.p[1] - lo) / sp - 0.5, l.p[2] / sp, l.status]; });
+  window.__vol.phase = "done"; window.__vol.summary = s;
+  draw();
+}
+function draw() {
+  var cv = $("pv"), x = cv.getContext("2d"), W = cv.width, H = cv.height;
+  x.fillStyle = "#000"; x.fillRect(0, 0, W, H);
+  var cy = Math.cos(PV.ay), sy = Math.sin(PV.ay), cx = Math.cos(PV.ax), sx = Math.sin(PV.ax);
+  var col = {measured: "#3c5", single_view: "#4cf", estimated: "#f93", manual: "#fff"};
+  var q = PV.pts.map(function (p) {
+    var X = p[0] * cy + p[2] * sy, Z = -p[0] * sy + p[2] * cy, Y = p[1] * cx - Z * sx, D = p[1] * sx + Z * cx;
+    return [X, Y, D, p[3]];
+  }).sort(function (a, b) { return b[2] - a[2]; });
+  q.forEach(function (p) {
+    var f = 0.75 * W / (1 + 0.25 * p[2]);
+    x.fillStyle = col[p[3]] || "#888";
+    x.beginPath(); x.arc(W / 2 + p[0] * f, H / 2 - p[1] * f, Math.max(2, 5 - p[2] * 2), 0, 7); x.fill();
+  });
+}
+(function () {
+  var cv = $("pv");
+  cv.onpointerdown = function (e) { PV.drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); };
+  cv.onpointermove = function (e) {
+    if (!PV.drag) return;
+    PV.ay += (e.clientX - PV.drag[0]) * 0.01; PV.ax = Math.max(-1.4, Math.min(1.4, PV.ax + (e.clientY - PV.drag[1]) * 0.01));
+    PV.drag = [e.clientX, e.clientY]; draw();
+  };
+  cv.onpointerup = cv.onpointercancel = function () { PV.drag = null; };
+})();
+$("bsave").onclick = async function () {
+  var r = $("rmsg");
+  try {
+    var s = await api("/vol/map", {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: vmap});
+    showState(s); r.className = "msg ok"; r.textContent = "Saved to WLED. Pick a “3D …” effect in WLED to use it.";
+    window.__vol.saved = true; refresh();
+  } catch (e) { r.className = "msg err"; r.textContent = "Saving failed: " + e.message; }
+};
+$("bdl").onclick = function () {
+  var a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([mapJson], {type: "application/json"}));
+  a.download = "map.json"; document.body.appendChild(a); a.click(); a.remove();
+};
+$("frec").onchange = $("fpick").onchange = function () { onFile(this.files[0]); this.value = ""; };
+
+/* SHA-256 (crypto.subtle is missing on plain-HTTP pages) */
+async function sha256hex(d) {
+  if (self.crypto && crypto.subtle) {
+    try { return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", d)), function (b) { return (b | 256).toString(16).slice(1); }).join(""); } catch (e) {}
+  }
+  var P = [], K = [], H = [], n, i;
+  for (n = 2; P.length < 64; n++) if (P.every(function (p) { return n % p; })) P.push(n);
+  P.forEach(function (p, i) { K[i] = (Math.cbrt(p) % 1) * 4294967296 | 0; if (i < 8) H[i] = (Math.sqrt(p) % 1) * 4294967296 | 0; });
+  var l = d.length, nb = (l + 72) & ~63, m = new Uint8Array(nb), dv = new DataView(m.buffer), w = new Int32Array(64);
+  m.set(d); m[l] = 128; dv.setUint32(nb - 8, Math.floor(l / 536870912)); dv.setUint32(nb - 4, l * 8 >>> 0);
+  var r = function (x, k) { return x >>> k | x << 32 - k; };
+  for (var o = 0; o < nb; o += 64) {
+    for (i = 0; i < 64; i++) w[i] = i < 16 ? dv.getInt32(o + 4 * i) :
+      (r(w[i - 2], 17) ^ r(w[i - 2], 19) ^ w[i - 2] >>> 10) + w[i - 7] + (r(w[i - 15], 7) ^ r(w[i - 15], 18) ^ w[i - 15] >>> 3) + w[i - 16] | 0;
+    var a = H[0], b = H[1], c = H[2], e = H[3], f = H[4], g = H[5], h = H[6], k = H[7];
+    for (i = 0; i < 64; i++) {
+      var t1 = k + (r(f, 6) ^ r(f, 11) ^ r(f, 25)) + (f & g ^ ~f & h) + K[i] + w[i] | 0,
+        t2 = (r(a, 2) ^ r(a, 13) ^ r(a, 22)) + (a & b ^ a & c ^ b & c) | 0;
+      k = h; h = g; g = f; f = e + t1 | 0; e = c; c = b; b = a; a = t1 + t2 | 0;
+    }
+    H = [H[0] + a | 0, H[1] + b | 0, H[2] + c | 0, H[3] + e | 0, H[4] + f | 0, H[5] + g | 0, H[6] + h | 0, H[7] + k | 0];
+  }
+  return H.map(function (x) { return (x >>> 0).toString(16).padStart(8, "0"); }).join("");
+}
+refresh();
+</script>
+</body>
+</html>
