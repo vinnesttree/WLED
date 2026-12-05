@@ -8,7 +8,7 @@ import struct
 import sys
 import zlib
 
-sys.path.insert(0, os.environ.get("TREELIGHTS_SERVER", "/home/user/TreeLights/server"))
+sys.path.insert(0, os.environ.get("TREELIGHTS_SERVER", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "phone")))
 import numpy as np  # noqa: E402
 from treelights.detection import binary  # noqa: E402
 from treelights.walk.pattern import CYCLE_SLOTS, WalkPattern  # noqa: E402

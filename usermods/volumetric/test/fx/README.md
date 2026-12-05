@@ -7,7 +7,7 @@ cd usermods/volumetric/test/fx && make
 ```
 
 Variables: `PY` (Python with the TreeLights dependencies, default `/home/user/.venv-tl/bin/python`),
-`TREELIGHTS` (path of `TreeLights/server`, default `/home/user/TreeLights/server`), `CXX`, `OUT` (default `build/`).
+`TREELIGHTS` (folder with the `treelights` package, default `usermods/volumetric/phone`), `CXX`, `OUT` (default `build/`).
 `make clean` removes `build/`.
 
 What it does:

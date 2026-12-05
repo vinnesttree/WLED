@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Build the phone page's Python bundle and kernels from a TreeLights checkout.
+"""Build the phone page's Python bundle and kernels from usermods/volumetric/phone.
 
-    python3 usermods/volumetric/tools/build_assets.py --treelights /path/to/TreeLights
+    python3 usermods/volumetric/tools/build_assets.py
+
+phone/ holds the TreeLights code the phone runs (see phone/README.md). Build the kernels first with
+phone/native/build_wasm.sh.
 
 Writes, under usermods/volumetric/assets/:
   py_bundle.zip           the subset of the `treelights` package the phone runs (walk processing,
                           the solver, the effects' geometry, treelights.wled_volumetric), plus
                           treelights_native.py (the Pyodide shim over the wasm kernels) at its root.
                           Deterministic: sorted entries, fixed timestamps and permissions.
-  treelights_native.wasm  the Rust kernels built for wasm32 (server/native/build_wasm.sh), if built.
-  manifest.json           sha256 and size of each file, the TreeLights commit, the bundled modules.
+  treelights_native.wasm  the Rust kernels built for wasm32 (phone/native/build_wasm.sh), if built.
+  manifest.json           sha256 and size of each file, the commit of phone/, the bundled modules.
 
 The subset is found by following every import statement (also those inside functions) from
 the roots below. Only the standard library, numpy, scipy and cv2 may be imported (Pyodide
@@ -33,6 +36,7 @@ ALLOWED = {"numpy", "scipy", "cv2", "treelights_native"}
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "assets"
+PHONE = HERE.parent / "phone"
 
 
 def module_file(pkg_root: Path, name: str) -> Path | None:
@@ -132,10 +136,10 @@ def git(repo: Path, *args: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--treelights", required=True, type=Path, help="TreeLights checkout")
+    ap.add_argument("--src", type=Path, default=PHONE, help="folder with treelights/ and native/ (default: phone/)")
     ap.add_argument("--out", type=Path, default=ASSETS)
     a = ap.parse_args(argv)
-    server = a.treelights.resolve() / "server"
+    server = a.src.resolve()
     if not (server / "treelights" / "__init__.py").is_file():
         ap.error(f"{server}/treelights not found")
     mods, errors, warnings = trace(server, ROOTS)
@@ -157,15 +161,16 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     zpath = a.out / "py_bundle.zip"
     write_zip(zpath, files)
-    manifest = {"treelights_commit": git(server, "rev-parse", "HEAD"),
-                "treelights_dirty": bool(git(server, "status", "--porcelain", "--", "treelights")),
+    manifest = {"source": "usermods/volumetric/phone",
+                "source_commit": git(server, "log", "-1", "--format=%H", "--", "."),
+                "source_dirty": bool(git(server, "status", "--porcelain", "--", "treelights", "native")),
                 "modules": sorted(files), "files": {}}
     wasm_src = server / "native" / "wasm" / "treelights_native.wasm"
     wasm = a.out / "treelights_native.wasm"
     if wasm_src.is_file():
         shutil.copyfile(wasm_src, wasm)
     else:
-        print(f"warning: {wasm_src} not found (build it with server/native/build_wasm.sh); "
+        print(f"warning: {wasm_src} not found (build it with phone/native/build_wasm.sh); "
               + ("keeping the existing copy" if wasm.is_file() else "no kernels"))
     for p in (zpath, wasm):
         if p.is_file():

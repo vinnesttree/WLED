@@ -5,7 +5,7 @@ sh usermods/volumetric/test/host/run.sh
 ```
 
 Needs `g++` (C++17) and a Python with TreeLights' dependencies (default `/home/user/.venv-tl/bin/python`,
-override with `PYTHON=...`; the TreeLights `server` folder with `TREELIGHTS_SERVER=...`).
+override with `PYTHON=...`; the folder with the `treelights` package with `TREELIGHTS_SERVER=...`, default `usermods/volumetric/phone`).
 
 `gen_ref.py` writes reference data from TreeLights itself into `build/ref/`:
 `binary.code_table(n)` for n = 1, 600, 2048, `WalkPattern(n, level).frame_for_slot(k)` for all 36

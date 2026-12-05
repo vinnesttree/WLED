@@ -87,8 +87,8 @@ The Info page shows the map status ("3D map").
 | `GET /vol/map`, `DELETE /vol/map` | the stored map |
 | `GET /vol/py.zip`, `GET /vol/kernels.wasm` | optional local copies of the Python bundle / kernels (LittleFS `/vol_py.zip`, `/vol_kernels.wasm`), else 404 |
 
-Writing or deleting the map needs the settings PIN if one is set. Map format: see the spec in the
-TreeLights repository (`wled_volumetric.py`) — a 32-byte header (`VMAP`, version, LED count, tree
+Writing or deleting the map needs the settings PIN if one is set. Map format: see
+`phone/treelights/wled_volumetric.py` — a 32-byte header (`VMAP`, version, LED count, tree
 height, radius, centre, CRC-32 id, placed count) and 12 bytes per LED (x, y, z, surface radius,
 angle, status).
 
@@ -106,6 +106,20 @@ angle, status).
 * **Flash wear**: without PSRAM every (re-)render writes the loop (up to `max_cache_kb`) to LittleFS.
   Renders are debounced, and identical settings are never rendered twice, but sweeping sliders on a
   3D effect for a long time wears the flash. Boards with PSRAM do not write the cache to flash.
+
+## Phone-side code (`phone/`)
+
+`phone/` holds everything the phone runs, so this usermod builds and tests without a TreeLights
+checkout: the parts of the TreeLights Python package that the walk processing, the solver, the
+effects' geometry and the simulator need, the map encoder (`treelights/wled_volumetric.py`), the
+Pyodide module over the WebAssembly kernels (`treelights/pyodide/treelights_native.py`) and the Rust
+kernels (`native/`). See `phone/README.md` for where it came from.
+
+After changing it, rebuild the assets, commit them, push, and rebuild the firmware (the page loads
+them from jsDelivr pinned to the commit of `assets/`):
+
+    phone/native/build_wasm.sh                      # needs rustup target wasm32-unknown-unknown
+    python3 tools/build_assets.py                   # -> assets/py_bundle.zip, treelights_native.wasm, manifest.json
 
 ## Tests
 

@@ -1,6 +1,6 @@
 # Host tests for the volumetric effects (usermods/volumetric/fx). `make` runs everything.
 PY ?= /home/user/.venv-tl/bin/python
-TREELIGHTS ?= /home/user/TreeLights/server
+TREELIGHTS ?= $(abspath ../../phone)
 OUT ?= build
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wdouble-promotion -Wfloat-conversion -fno-exceptions -fno-rtti

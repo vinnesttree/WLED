@@ -8,7 +8,7 @@ geometry, per case the effect name, sliders, colours, seed, the palette as a 256
 Random effects use a test RNG with the same generator as the C++ code (volfx::detail::Rng), so
 they can be compared frame by frame as well.
 
-Run with the TreeLights venv:  python make_ref.py OUT_DIR  (TREELIGHTS = path of TreeLights/server)
+Run with a Python that has numpy/scipy/opencv:  python make_ref.py OUT_DIR  (TREELIGHTS = folder with the treelights package, default ../../phone)
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import sys
 
 import numpy as np
 
-TL = os.environ.get("TREELIGHTS", "/home/user/TreeLights/server")
+TL = os.environ.get("TREELIGHTS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "phone"))
 sys.path.insert(0, TL)
 
 from treelights.effects import LIBRARY, StatusColors, SweepTest, TreeGeometry  # noqa: E402

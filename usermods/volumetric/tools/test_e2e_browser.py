@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test of the phone page in a real browser (Playwright's Chromium, driven from Node).
 
-    /path/to/treelights-venv/bin/python usermods/volumetric/tools/test_e2e_browser.py --treelights /path/to/TreeLights
+    /path/to/venv/bin/python usermods/volumetric/tools/test_e2e_browser.py
 
 1. Simulates a walk around a small tree with TreeLights' simulator (an mp4), transcoded to WebM VP9
    (Playwright's Chromium has no H.264).
@@ -46,7 +46,7 @@ import embed_assets  # noqa: E402
 
 def simulate_walk(treelights: Path, work: Path, n: int, duration: float, seed: int) -> tuple[Path, np.ndarray]:
     """WebM VP9 of a simulated walk and the true LED positions (cached in `work`)."""
-    sys.path.insert(0, str(treelights / "server"))
+    sys.path.insert(0, str(treelights))
     tag = f"walk_n{n}_d{duration:g}_s{seed}"
     webm, truth = work / f"{tag}.webm", work / f"{tag}.npy"
     if webm.exists() and truth.exists():
@@ -162,7 +162,7 @@ def run(a) -> int:
 
     work = Path(a.work)
     work.mkdir(parents=True, exist_ok=True)
-    video, truth = simulate_walk(Path(a.treelights), work, a.n, a.duration, a.seed)
+    video, truth = simulate_walk(Path(a.src), work, a.n, a.duration, a.seed)
     info = embed_assets.build(UMDIR)
     page_gz = page_from_header(Path(info["header"]))
     assert gzip.decompress(page_gz).startswith(b"<!DOCTYPE html>")
@@ -235,7 +235,8 @@ def run(a) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--treelights", required=True)
+    ap.add_argument("--src", default=str(Path(__file__).resolve().parent.parent / "phone"),
+                    help="folder with the treelights package (default: usermods/volumetric/phone)")
     ap.add_argument("--pyodide", default=None, help="local Pyodide 314.0.8 'full' folder (else the CDN)")
     ap.add_argument("--work", default=str(Path(os.environ.get("TMPDIR", "/tmp")) / "vol-e2e"))
     ap.add_argument("--n", type=int, default=100)
@@ -246,7 +247,7 @@ def main(argv=None) -> int:
                     "the page must fall back to plain Python and say so")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args(argv)
-    sys.path.insert(0, str(Path(a.treelights) / "server"))
+    sys.path.insert(0, str(Path(a.src)))
     for tool in ("node", "ffmpeg"):
         if not shutil.which(tool):
             print(f"{tool} not found")
