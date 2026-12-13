@@ -129,6 +129,80 @@ pub fn py_floordiv(a: f64, b: f64) -> f64 {
     }
 }
 
+/// numpy's float64 `sum` of a contiguous array (pairwise summation: blocks of 128 in 8 lanes).
+pub fn np_sum_f64(a: &[f64]) -> f64 {
+    fn pw(a: &[f64]) -> f64 {
+        let n = a.len();
+        if n < 8 {
+            let mut r = 0f64;
+            for &v in a {
+                r += v;
+            }
+            r
+        } else if n <= 128 {
+            let mut r = [0f64; 8];
+            r.copy_from_slice(&a[..8]);
+            let mut i = 8;
+            while i < n - (n % 8) {
+                for (j, v) in r.iter_mut().enumerate() {
+                    *v += a[i + j];
+                }
+                i += 8;
+            }
+            let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+            while i < n {
+                res += a[i];
+                i += 1;
+            }
+            res
+        } else {
+            let mut n2 = n / 2;
+            n2 -= n2 % 8;
+            pw(&a[..n2]) + pw(&a[n2..])
+        }
+    }
+    0f64 + pw(a)
+}
+
+/// numpy's float32 `sum` (pairwise summation in float32, blocks of 128 summed in 8 lanes) of
+/// `a[k * stride]`, k < n. The frames' total flux goes into the pattern timing's grid search, where
+/// a last-bit difference can tip a near-tie to the neighbouring offset.
+pub fn np_sum_f32(a: &[f32], n: usize, stride: usize) -> f32 {
+    fn pw(a: &[f32], off: usize, n: usize, st: usize) -> f32 {
+        let at = |i: usize| a[(off + i) * st];
+        if n < 8 {
+            let mut r = 0f32;
+            for i in 0..n {
+                r += at(i);
+            }
+            r
+        } else if n <= 128 {
+            let mut r = [0f32; 8];
+            for (j, v) in r.iter_mut().enumerate() {
+                *v = at(j);
+            }
+            let mut i = 8;
+            while i < n - (n % 8) {
+                for (j, v) in r.iter_mut().enumerate() {
+                    *v += at(i + j);
+                }
+                i += 8;
+            }
+            let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+            while i < n {
+                res += at(i);
+                i += 1;
+            }
+            res
+        } else {
+            let mut n2 = n / 2;
+            n2 -= n2 % 8;
+            pw(a, off, n2, st) + pw(a, off + n2, n - n2, st)
+        }
+    }
+    0f32 + pw(a, 0, n, stride)
+}
+
 /// numpy's `ptp`.
 pub fn ptp(a: &[f64]) -> f64 {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -241,5 +315,17 @@ mod tests {
         assert_eq!(interp(1.0, &xp, &fp), 10.0);
         assert_eq!(interp(1.5, &xp, &fp), 5.0);
         assert_eq!(interp(3.0, &xp, &fp), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod sum_tests {
+    use super::np_sum_f32;
+
+    #[test]
+    fn empty_and_small() {
+        assert_eq!(np_sum_f32(&[], 0, 6), 0.0);
+        let a = [1.5f32, 2.0, 3.25];
+        assert_eq!(np_sum_f32(&a, 3, 1), 6.75);
     }
 }

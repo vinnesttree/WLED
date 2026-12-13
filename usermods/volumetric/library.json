@@ -3,6 +3,6 @@
   "build": {
     "libArchive": false,
     "extraScript": "tools/embed_assets.py",
-    "srcFilter": ["+<*.cpp>", "+<fx/*.cpp>"]
+    "srcFilter": ["+<*.cpp>", "+<fx/*.cpp>", "+<tls/vol_tls.cpp>", "+<tls/bearssl/*.c>"]
   }
 }

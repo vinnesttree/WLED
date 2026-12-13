@@ -31,22 +31,42 @@ shows a minimal fallback page.
 ## Scanning with the phone
 
 1. In WLED's UI, open **Info** and press **3D scan → Open** (or go to `http://<wled-ip>/vol`; the
-   usermod's settings page has the same button). Chrome on Android or Safari 16.4+; plain HTTP is
-   fine.
-   The first time, the page asks for the scan engine: press **Install engine** and choose
-   `WLED_volumetric_engine.wasm.gz` (in `assets/`, next to the firmware). WLED keeps it on LittleFS
-   (~230 KB); after that the page loads it from WLED. A firmware update whose engine differs asks
-   for the new file the same way.
-2. **Start pattern**: every LED blinks its own index (green, 0.2 s slots, 7.2 s cycle). While the
-   pattern runs, the usermod switches the strip on at full brightness, disables gamma correction and
-   white-balance correction (the pattern must be linear) and lowers the frame rate so a frame is sent
-   right at every slot change. Everything is restored when the pattern stops; it stops by itself after
-   10 minutes. It is refused while a realtime source (E1.31, DDP, …) is active.
-3. **Record walk**: the phone's camera app opens; walk once around the tree (about 60 s).
-4. The page plays the video back and finds the lights in every frame (in up to four Web Workers,
-   each with its own engine), then solves the 3D positions and shows the result. **Save to WLED**
-   stores the map (`/vol.map` on LittleFS).
-5. Pick a "3D …" effect in WLED's normal UI.
+   usermod's settings page has the same button). Chrome on Android or Safari 16.4+.
+2. **Install the engine** (first time only): the page asks for the scan engine; press **Install
+   engine** and choose `WLED_volumetric_engine.wasm.gz` (in `assets/`, next to the firmware). WLED
+   keeps it on LittleFS (~235 KB) and the page loads it from WLED from then on. A firmware update
+   whose engine differs asks for the new file the same way.
+3. **Open the secure scan page**: the live scan needs the phone's camera and motion sensors, which
+   browsers allow only on HTTPS pages. The button asks WLED to start its HTTPS server and opens
+   `https://<wled-ip>/vol`. WLED signs its certificate itself, so the browser warns once: choose
+   **Advanced → Proceed** (see [HTTPS](#https)).
+4. **Start walking**, then walk slowly once around the tree, about a minute, keeping the whole tree in
+   the picture, as in TreeLights. The LEDs blink the scan pattern (every LED its own index, green,
+   0.2 s slots, 7.2 s cycle). While you walk:
+   * the **ring** shows the 12 sides of the tree: a side turns yellow when you've passed it and
+     green once 15 LEDs were identified while the camera faced it; the white dot is where you are
+     (from the phone's orientation sensor); the number in the middle counts the LEDs identified;
+   * the status line shows whether the pattern is locked, the LEDs identified and the sides covered,
+     and "Full circle done" when you've gone round and the sides are covered;
+   * warnings: turning too fast, LEDs at the edge of the picture, hardly any LEDs in view, pattern
+     not found;
+   * during the first two pattern cycles the page adjusts the pattern's brightness once or twice if
+     most LEDs saturate or they are very faint (WLED applies it from the next cycle).
+
+   The live feedback runs the engine in a Web Worker on ~8 frames/s (TreeLights' `live_status`:
+   the last 30 s decoded every 2.5 s). The phone records the camera at full rate meanwhile.
+5. **Stop** when you're back at the start. The page then processes the recording (blobs in up to four
+   Web Workers, then the walk and the solver) and shows the result. **Save to WLED** stores the map
+   (`/vol.map` on LittleFS).
+6. Pick a "3D …" effect in WLED's normal UI.
+
+**Or use a recorded video** (also on the plain-HTTP page, no camera access needed): start the
+pattern, record the walk with the camera app (1080p, 30 fps), stop the pattern and choose the video.
+
+While the pattern runs, the usermod switches the strip on at full brightness, disables gamma
+correction and white-balance correction (the pattern must be linear) and lowers the frame rate so a
+frame is sent right at every slot change. Everything is restored when the pattern stops; it stops by
+itself after 10 minutes. It is refused while a realtime source (E1.31, DDP, …) is active.
 
 The pattern level (default 48) is capped so that the all-on sync frame stays inside the configured
 current limit (ABL); otherwise the limiter would dim the sync frames differently from the code frames.
@@ -72,6 +92,24 @@ back, interpolating between frames at WLED's frame rate:
 Without a map the effects run on a synthetic cone (LEDs wound bottom to top in 12 turns) so they show
 something; with a map, LEDs without a position stay black.
 
+## HTTPS
+
+The camera and the motion sensors need a secure page. The usermod starts an HTTPS server on port 443
+when the page asks (`POST /vol/https`), and stops it after 30 minutes without a connection. It is a
+TLS terminator (`tls/vol_tls.cpp`): it decrypts each connection and passes it to WLED's own web
+server on the loopback interface, so every WLED route works over HTTPS, the scan page and its API
+included.
+
+* TLS 1.2, ECDHE-ECDSA with AES-128-GCM on P-256 (Chrome, Safari and Firefox all offer it), with
+  [BearSSL](https://bearssl.org) (MIT; the subset in `tls/bearssl/`, see `tls/README.md`).
+* The key and a self-signed certificate (for the device's name, its `.local` name and its IP
+  address) are made on the device the first time, and kept on LittleFS (`/vol_tls.key`,
+  `/vol_tls.crt`). Browsers warn about a self-signed certificate; after you proceed once, the phone
+  remembers it for that address. Delete the two files to make a new one.
+* Up to two connections at a time (more wait); each needs ~22 KB of heap while it is open. Nothing
+  is allocated while HTTPS is off.
+* Firmware cost: ~45 KB of flash.
+
 ## Settings (Config → Usermods → Volumetric)
 
 | key | default | |
@@ -89,7 +127,8 @@ The Info page shows the map status ("3D map").
 | Method, path | |
 |---|---|
 | `GET /vol` | phone page |
-| `GET /vol/state` | `{"n", "scan": {"on", "level", "level_max", "t_ms"}, "map": {"present", "n", "id", "measured", "placed", "span_cm"}, "engine": {"present", "bytes"}, "fx", "fw": "vol-2"}` |
+| `GET /vol/state` | `{"n", "scan": {"on", "level", "level_max", "t_ms"}, "map": {"present", "n", "id", "measured", "placed", "span_cm"}, "engine": {"present", "bytes"}, "https": {"on", "port", "error"}, "fx", "fw": "vol-3"}` |
+| `POST /vol/https` | `{"on": true}` / `{"on": false}`: start or stop the HTTPS server (port 443) → state |
 | `POST /vol/scan` | `{"on": true, "level": 48}` / `{"on": false}` → state (409 during realtime) |
 | `POST /vol/map` | binary `VMAP` v1 map (`application/octet-stream`) → state; 400 if invalid |
 | `GET /vol/map`, `DELETE /vol/map` | the stored map |
@@ -137,6 +176,15 @@ loop maths, cache header, ABL cap) against reference data produced by TreeLights
 `phone/tests` (pytest) compares the scan engine with the TreeLights Python pipeline on simulated
 walks and runs its WebAssembly build under Node; see `phone/README.md`.
 
-`tools/test_e2e_browser.py` runs the phone page in Chromium (Playwright) against a mock WLED with
-every request outside the mock blocked: it installs the engine through the page's button, scans a
-simulated walk video and checks the saved map against the simulator's truth.
+`tools/test_live_browser.cjs` (Node, Playwright's Chromium; media from `tools/sim_walk.py`, which
+runs TreeLights' walk simulator) tests the phone page against a mock WLED, with every request
+outside the test blocked:
+
+    python3 tools/sim_walk.py /tmp/walk                    # walk.mjpeg/webm, orientation, truth
+    node tools/test_live_browser.cjs /tmp/walk             # the live walk
+    node tools/test_live_browser.cjs /tmp/walk --video     # engine install + a recorded video
+
+The live test opens the plain-HTTP page, takes the secure page through the real TLS terminator
+(built for the PC with `tls/build_host.sh`), walks with Chromium's fake camera playing the simulated
+walk and a stand-in orientation sensor replaying the simulator's, checks the ring (pattern locked,
+LEDs identified, sides covered), stops, and scores the saved map against the true LED positions.

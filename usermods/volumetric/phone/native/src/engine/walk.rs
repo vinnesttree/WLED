@@ -77,11 +77,12 @@ pub fn analyze(
     let order = super::stats::argsort(frames.len(), &|i, j| frames[i].0 < frames[j].0);
     let mut old: Vec<Option<(f64, Vec<f32>)>> = frames.drain(..).map(Some).collect();
     frames.extend(order.iter().map(|&i| old[i].take().unwrap()));
-    let nf = frames.len();
     let t: Vec<f64> = frames.iter().map(|f| f.0).collect();
     let flux: Vec<f64> = frames
         .iter()
-        .map(|f| f.1.chunks_exact(NCOL).map(|b| b[FLUX] as f64).sum())
+        .map(|f| {
+            super::stats::np_sum_f32(&f.1[FLUX.min(f.1.len())..], f.1.len() / NCOL, NCOL) as f64
+        })
         .collect();
     progress(0.0, "finding the blinking pattern");
     let timing = estimate(&t, &flux);
@@ -90,38 +91,10 @@ pub fn analyze(
         notes.push("video: the LED pattern wasn't found in the frames.".to_string());
     }
     // Tracking without gyro.
-    let mut allb: Vec<f64> = Vec::new();
-    let mut offsets = vec![0i64; nf + 1];
-    for (k, f) in frames.iter().enumerate() {
-        allb.extend(f.1.iter().map(|&v| v as f64));
-        offsets[k + 1] = offsets[k] + (f.1.len() / NCOL) as i64;
-    }
-    let shape = [offsets[nf] as usize, NCOL];
-    let h = vec![0.0; nf * 9];
-    let hshape = [nf, 3, 3];
-    let has_h = vec![false; nf];
-    let inp = TrackInput::new(
-        Nd::new(&allb, &shape),
-        &offsets,
-        &t,
-        Nd::new(&h, &hshape),
-        &has_h,
-        &TRACK_PARAMS,
-    )
-    .expect("tracker input");
-    let mut tr = Tracker::new(&inp);
-    let every = (nf / 100).max(1);
-    while tr.frame() < nf {
-        if tr.frame() % every == 0 {
-            progress(
-                0.02 + 0.16 * tr.frame() as f64 / nf as f64,
-                "following the LEDs",
-            );
-        }
-        tr.step(&inp);
-    }
-    let (rows, n_tracks, _shifts) = tr.finish();
-    drop(allb);
+    let blobs: Vec<&[f32]> = frames.iter().map(|f| f.1.as_slice()).collect();
+    let (rows, n_tracks) = track_rows(&t, &blobs, |f| {
+        progress(0.02 + 0.16 * f, "following the LEDs")
+    });
     let table = code_table(n_leds);
     let ids = decode_tracks(&rows, &t, &timing, &table, |f| {
         progress(0.2 + 0.8 * f, "reading the LEDs' codes")
@@ -145,6 +118,40 @@ pub fn analyze(
         window_s,
         tracks: n_tracks,
     }
+}
+
+/// walk/tracking.py: track without gyro: the tracker's rows (7 columns) and the track count.
+pub fn track_rows(t: &[f64], blobs: &[&[f32]], mut progress: impl FnMut(f64)) -> (Vec<f64>, i64) {
+    let nf = t.len();
+    let mut allb: Vec<f64> = Vec::new();
+    let mut offsets = vec![0i64; nf + 1];
+    for (k, b) in blobs.iter().enumerate() {
+        allb.extend(b.iter().map(|&v| v as f64));
+        offsets[k + 1] = offsets[k] + (b.len() / NCOL) as i64;
+    }
+    let shape = [offsets[nf] as usize, NCOL];
+    let h = vec![0.0; nf * 9];
+    let hshape = [nf, 3, 3];
+    let has_h = vec![false; nf];
+    let inp = TrackInput::new(
+        Nd::new(&allb, &shape),
+        &offsets,
+        t,
+        Nd::new(&h, &hshape),
+        &has_h,
+        &TRACK_PARAMS,
+    )
+    .expect("tracker input");
+    let mut tr = Tracker::new(&inp);
+    let every = (nf / 100).max(1);
+    while tr.frame() < nf {
+        if tr.frame() % every == 0 {
+            progress(tr.frame() as f64 / nf as f64);
+        }
+        tr.step(&inp);
+    }
+    let (rows, n_tracks, _shifts) = tr.finish();
+    (rows, n_tracks)
 }
 
 fn build_observations(

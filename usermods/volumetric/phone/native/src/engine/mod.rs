@@ -31,6 +31,7 @@ pub mod chain;
 pub mod decode;
 pub mod geom;
 pub mod json;
+pub mod live;
 pub mod orient;
 pub mod scan;
 pub mod sfm;
@@ -184,10 +185,8 @@ pub(crate) mod py {
         let (b, off) = (b.as_slice().unwrap(), off.as_slice().unwrap());
         let v: Vec<f64> = (0..off.len() - 1)
             .map(|k| {
-                b[off[k] as usize * NCOL..off[k + 1] as usize * NCOL]
-                    .chunks_exact(NCOL)
-                    .map(|r| r[2] as f64)
-                    .sum()
+                let f = &b[off[k] as usize * NCOL..off[k + 1] as usize * NCOL];
+                super::stats::np_sum_f32(&f[2.min(f.len())..], f.len() / NCOL, NCOL) as f64
             })
             .collect();
         PyArray1::from_vec(py, v)
@@ -265,7 +264,50 @@ pub(crate) mod py {
             .collect()
     }
 
+    /// For tests: the live walk status. Frames (t (F,), blobs (N,6) f32, offsets (F+1,),
+    /// heading (F,) degrees or NaN) are added in order; after frame k for each (k, elapsed) in
+    /// `at`, the status JSON is taken. -> [status JSON]
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn engine_live(
+        n_leds: usize,
+        width: usize,
+        height: usize,
+        t: PyReadonlyArray1<'_, f64>,
+        blobs: PyReadonlyArray2<'_, f32>,
+        offsets: PyReadonlyArray1<'_, i64>,
+        heading: PyReadonlyArray1<'_, f64>,
+        h0: f64,
+        at: Vec<(usize, f64)>,
+    ) -> Vec<String> {
+        let (t, b, off, hd) = (std(&t), std(&blobs), std(&offsets), std(&heading));
+        let (t, b, off, hd) = (
+            t.as_slice().unwrap(),
+            b.as_slice().unwrap(),
+            off.as_slice().unwrap(),
+            hd.as_slice().unwrap(),
+        );
+        let mut live = super::live::Live::new(n_leds, width, height);
+        live.set_origin(h0);
+        let mut out = Vec::new();
+        let mut q = 0;
+        for k in 0..t.len() {
+            let h = if hd[k].is_finite() { Some(hd[k]) } else { None };
+            live.add(
+                t[k],
+                &b[off[k] as usize * NCOL..off[k + 1] as usize * NCOL],
+                h,
+            );
+            while q < at.len() && at[q].0 == k {
+                out.push(live.status(at[q].1));
+                q += 1;
+            }
+        }
+        out
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(engine_live, m)?)?;
         m.add_function(wrap_pyfunction!(engine_decode, m)?)?;
         m.add_function(wrap_pyfunction!(engine_process, m)?)?;
         m.add_function(wrap_pyfunction!(engine_detect_blobs, m)?)?;

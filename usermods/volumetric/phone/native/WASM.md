@@ -51,8 +51,13 @@ const { instance } = await WebAssembly.instantiate(bytes, {
 | `vs_process(height_cm) -> 0 / -1` | build the map (`height_cm <= 0`: unknown); reports progress through `vs_progress` |
 | `vs_out_ptr(i)` / `vs_out_len(i)` | outputs: 0 the map JSON (or `vs_blobs`' rows), 1 the summary JSON, 2 the VMAP bytes for WLED, 3 the error message after -1 |
 | `vs_frames() -> n` | frames kept so far |
+| `vs_live_start(n, w, h) -> 0` | start the live feedback of a walk (live frames of `w`x`h`) |
+| `vs_live_frame(t, ptr, w, h, heading) -> k / -1` | a live frame: its blobs go into the live feedback with the camera's heading (degrees, NaN: unknown); `t` in seconds from the walk's start |
+| `vs_live_status(elapsed) -> 0 / -1` | the live status JSON at output 1 (TreeLights' `walk_status`: `locked`, `identified`, `sectors` (12), `covered`, `warnings`, `blobs_per_frame`, `saturated_frac`, `median_peak`, `edge_frac`, `heading_deg`, plus `timing` and `window` for diagnosis) |
 
-The page spreads the frames over its workers with `vs_blobs`, hands every frame's rows to the
+During a live walk a separate worker runs `vs_live_start`/`vs_live_frame`/`vs_live_status`
+(`src/engine/live.rs`, TreeLights' `walk/session.py: live_status`). The page spreads the
+recording's frames over its workers with `vs_blobs`, hands every frame's rows to the
 first worker with `vs_add_blobs`, and calls `vs_process` there. Error messages are the ones the
 Python pipeline gives (for example "No LEDs were identified in the walk. …").
 
@@ -63,4 +68,5 @@ A panic (a bug, not bad input) traps: the call throws a JavaScript RuntimeError.
 `phone/tests/test_engine.py` compares the engine with the Python pipeline on a simulated walk
 (blobs, the walk stage's observations, the map's accuracy, the VMAP bytes against
 `encode_map`), and runs this WebAssembly build under Node (`tests/wasm_engine.mjs`) against the
-native build.
+native build, and checks the live feedback against TreeLights' own `live_status` (status by status,
+with a TreeLights checkout: `TREELIGHTS_SERVER`).

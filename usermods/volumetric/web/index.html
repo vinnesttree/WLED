@@ -34,12 +34,27 @@ ol,ul{margin:6px 0;padding-left:20px}
 canvas#pv{width:100%;aspect-ratio:1;background:#000;border-radius:8px;touch-action:none}
 video{width:100%;max-height:30vh;border-radius:8px;background:#000}
 .chip{font-size:12px;background:var(--c4);border-radius:10px;padding:2px 8px}
+button.big,.btn.big{padding:13px 22px;font-size:17px}
+button.danger{background:var(--r);color:#fff;font-weight:bold}
+details.card>summary,details.card2>summary{cursor:pointer;font-weight:bold}
+details.card2{margin:6px 0;font-size:14px;color:var(--d)}
+details.card2 b{color:var(--f)}
+.camw{position:relative;width:100%;background:#000;border-radius:12px;overflow:hidden;margin-top:8px}
+.camw video{width:100%;max-height:70vh;object-fit:contain;display:block;border-radius:0;background:#000}
+.camw canvas.ring{position:absolute;top:8px;right:8px;width:33%;max-width:160px;aspect-ratio:1;pointer-events:none}
+.wwarn{position:absolute;left:8px;right:8px;top:8px;margin-right:min(36%,172px);color:#fff;font-weight:bold;text-shadow:0 1px 4px #000}
+.wwarn:empty{display:none}
+.cstat{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(0,0,0,.6);color:#fff;padding:8px 10px;border-radius:10px;font-size:14px}
+.legend{display:flex;flex-wrap:wrap;gap:2px 14px;margin:6px 2px 0}
+.legend span{white-space:nowrap}
+.legend .sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+.legend .sw.dot{border-radius:50%;background:#fff;border:1px solid var(--d)}
 .h{display:none!important}
 </style>
 </head>
 <body>
 <main>
-<div class="row"><h1>3D scan</h1><a class="btn" href="/" style="margin-left:auto">WLED</a></div>
+<div class="row"><h1>3D scan</h1><a class="btn" id="home" href="/" style="margin-left:auto">WLED</a></div>
 <div class="sub" id="dev">Connecting…</div>
 <div id="err" class="msg err h"></div>
 
@@ -49,32 +64,61 @@ video{width:100%;max-height:30vh;border-radius:8px;background:#000}
 <b>WLED_volumetric_engine.wasm.gz</b> that comes with this firmware, and WLED keeps it. After that, scanning works without internet.</div>
 <div class="row"><label class="btn p">Install engine<input type="file" id="feng" accept=".gz,.wasm,application/wasm,application/gzip"></label><span class="sub" id="engst"></span></div>
 </div>
-<div class="card" id="c1">
-<h2>1. Show the scan pattern</h2>
+<div class="card" id="cw">
+<h2>Scan the tree</h2>
+<div id="insecure" class="h">
+<p class="sub">The live scan uses the phone's camera and motion sensors, which browsers allow only on a secure (https) page.
+WLED makes one for the scan: tap the button below. The first time, the browser warns that the connection isn't private,
+because WLED signed its certificate itself: choose <b>Advanced → Proceed</b> (once per phone).</p>
+<div class="row"><button class="p big" id="bsecure">Open the secure scan page</button><span class="sub" id="secst"></span></div>
+</div>
+<div id="live" class="h">
+<div id="guide">
+<details class="card2" open><summary>Before you start</summary>
+<ul>
+<li>Dim the room: turn off lamps, ceiling lights and other fairy lights you can. A TV or a window behind the tree is fine, but darker is better.</li>
+<li>Clear a path all the way around the tree, about 1.5–2 m out, so you can walk without looking down.</li>
+<li>Stay on good Wi-Fi near the router, with the phone charged; wipe the camera lens.</li>
+<li>Find the starting point: stand where the whole tree, top to bottom, fits in the picture with a little space around it.</li>
+</ul></details>
+<details class="card2" open><summary>How to walk</summary>
+<ol>
+<li><b>Tap Start walking.</b> Allow the camera and motion sensors if asked. All LEDs start blinking: that's the pattern being read, so leave them on.</li>
+<li><b>Hold the phone steady, pointing at the tree,</b> best at about the middle height of the tree. Don't rotate it between portrait and landscape during the walk.</li>
+<li><b>Walk slowly once around the tree,</b> about a minute for the whole circle, keeping the whole tree in the picture. Your path doesn't need to be a neat circle.</li>
+<li><b>Watch the ring.</b> Each segment is one side of the tree: it turns yellow when you've passed it and green when enough LEDs were found there. The number in the middle counts the LEDs found so far.</li>
+<li><b>Keep going a little past where you started,</b> then tap Stop. Keep this page open while the walk is processed and the map is built (a minute or two).</li>
+</ol></details>
+</div>
+<div class="camw" id="camw"><video id="cam" muted playsinline autoplay></video><canvas class="ring" id="ring" width="240" height="240"></canvas>
+<div class="wwarn" id="banner"></div><div class="cstat" id="cstat">Camera off</div></div>
+<div class="legend sub"><span><i class="sw" style="background:rgba(150,150,150,.6)"></i>not passed yet</span>
+<span><i class="sw" style="background:rgb(240,190,60)"></i>passed</span><span><i class="sw" style="background:rgb(60,200,110)"></i>enough LEDs found</span>
+<span><i class="sw dot"></i>where you are now</span></div>
+<div class="row"><button class="p big" id="bwalk">Start walking</button><button class="big danger h" id="bstop">Stop</button></div>
+<div class="row sub"><label><input type="checkbox" id="full"> Full resolution (1080p; dense trees)</label></div>
+</div>
+<div class="row sub"><label>Tree height <input type="number" id="hcm" min="20" max="3000" placeholder="cm"> cm (optional)</label></div>
+</div>
+
+<details class="card" id="c2"><summary><b>Or: use a recorded video</b></summary>
 <ol class="sub">
-<li>Dim the room: lamps off, curtains closed.</li>
-<li>Start the pattern: the lights blink green.</li>
-<li>Record a video walking slowly <b>once around</b> the tree, about 60&nbsp;s, at a steady distance.</li>
-<li>Keep the <b>whole tree</b> in the picture and in the centre; hold the phone steady.</li>
-<li>Set the camera to <b>1080p, 30&nbsp;fps</b> (not 4K, no HDR or night mode).</li>
+<li>Dim the room. Start the pattern: the lights blink green.</li>
+<li>Record a video walking slowly <b>once around</b> the tree, about 60&nbsp;s, keeping the <b>whole tree</b> in the picture,
+at <b>1080p, 30&nbsp;fps</b> (not 4K, no HDR or night mode). Then stop the pattern and choose the video.</li>
 </ol>
 <div class="row"><span>Brightness</span><b id="lv">48</b><span class="sub" id="lvcap"></span></div>
 <input type="range" id="lvl" min="6" max="255" value="48">
 <div class="row"><button class="p" id="bon">Start pattern</button><button id="boff">Stop pattern</button><span class="sub" id="pst"></span></div>
-</div>
-
-<div class="card" id="c2">
-<h2>2. Record the walk</h2>
 <div class="row">
 <label class="btn p">Record walk<input type="file" id="frec" accept="video/*" capture="environment"></label>
 <label class="btn">Choose a video<input type="file" id="fpick" accept="video/*"></label>
 </div>
-<div class="row sub"><label><input type="checkbox" id="fast"> Faster, less accurate (1280 px)</label>
-<label>Tree height <input type="number" id="hcm" min="20" max="3000" placeholder="cm"> cm (optional)</label></div>
-</div>
+<div class="row sub"><label><input type="checkbox" id="fast"> Faster, less accurate (1280 px)</label></div>
+</details>
 
 <div class="card off" id="c3">
-<h2>3. Processing</h2>
+<h2>Processing</h2>
 <div class="sub" id="ptxt">Waiting for a video.</div>
 <div class="bar"><i id="pbar"></i></div>
 <div class="k" id="pk"></div>
@@ -84,7 +128,7 @@ video{width:100%;max-height:30vh;border-radius:8px;background:#000}
 </div>
 
 <div class="card off" id="c4">
-<h2>4. Result</h2>
+<h2>Result</h2>
 <div class="k" id="rk"></div>
 <div id="rwarn" class="msg warn h"></div>
 <canvas id="pv" width="600" height="600"></canvas>
@@ -133,6 +177,18 @@ self.onmessage = async function (e) {
       var r = E.vs_add_blobs(m.t, p, m.k, m.w, m.h);
       E.vs_free(p, Math.max(4, m.rows.byteLength));
       if (r < 0) fail("frame");
+    } else if (m.cmd === "livestart") {
+      if (E.vs_live_start(m.n, m.w, m.h) < 0) fail("live");
+    } else if (m.cmd === "live") {
+      var sz = m.w * m.h;
+      if (sz !== fsize) { if (fbuf) E.vs_free(fbuf, fsize); fbuf = E.vs_alloc(sz); fsize = sz; }
+      new Uint8Array(E.memory.buffer, fbuf, sz).set(new Uint8Array(m.buf));
+      E.vs_live_frame(m.t, fbuf, m.w, m.h, m.heading == null ? NaN : m.heading);
+      post({type: "livedone"});
+    } else if (m.cmd === "livestatus") {
+      var ts0 = performance.now();
+      E.vs_live_status(m.elapsed);
+      post({type: "livestatus", status: str(1), ms: performance.now() - ts0});
     } else if (m.cmd === "process") {
       if (fbuf) { E.vs_free(fbuf, fsize); fbuf = 0; fsize = 0; }
       var t0 = Date.now();
@@ -315,7 +371,7 @@ async function keepAwake(on) {
 }
 /* ---- video -> frames -> blobs (in the workers) ---- */
 var V = {};
-async function onFile(f) {
+async function onFile(f, durHint) {
   if (!f || busy) return;
   busy = true; err(""); show($("pwarn"), false);
   $("c3").classList.remove("off"); $("c4").classList.add("off");
@@ -340,7 +396,7 @@ async function onFile(f) {
   v.onloadedmetadata = function () {
     // A 1080p recording is kept at full size: downscaling it loses the LEDs' dim slots (TreeLights §7.9).
     var maxL = $("fast").checked ? 1280 : 1920, s = Math.min(1, maxL / Math.max(v.videoWidth, v.videoHeight));
-    V.w = Math.round(v.videoWidth * s); V.h = Math.round(v.videoHeight * s); V.dur = v.duration;
+    V.w = Math.round(v.videoWidth * s); V.h = Math.round(v.videoHeight * s); V.dur = isFinite(v.duration) ? v.duration : (durHint || 0);   // a recording from MediaRecorder has no duration
     if (!V.w || !V.h) return fail("The video has no picture.");
     V.cv.width = V.w; V.cv.height = V.h;
     V.cx = V.cv.getContext("2d", {willReadFrequently: true});
@@ -402,6 +458,312 @@ function onProg(m) {
   else setP(0.85 + 0.15 * m.frac, "Building the 3D map… " + (m.detail || ""));
   if (m.stage === "decode" && /identified/.test(m.detail)) kv($("pk"), [["Frames", V.done], ["Lights identified", m.detail.split(" ")[0]]]);
 }
+/* ---- the live walk (TreeLights' walk-around scan) ---- */
+var SECTORS = 12, LIVE_FPS = 8, LIVE_W = 960, MAX_RATE = 35, MIN_SECTOR = 15;
+var WARN = {
+  out_of_frame: "Some LEDs are at the edge of the picture: step back so the whole tree fits.",
+  few_leds: "Hardly any LEDs in view: point the camera at the tree.",
+  pattern_not_found: "The blinking pattern isn't being picked up. Is the tree in view and the room dark enough?"
+};
+function phoneNow() { return (performance.timeOrigin + performance.now()) / 1000; }
+function phoneTime(ts) { return (performance.timeOrigin + ts) / 1000; }
+/* orientation: RelativeOrientationSensor (gyro + accelerometer), else deviceorientation */
+var OR = {q: null, t: 0, rate: 0, src: null, sensor: null, onev: null};
+function eulerQ(a, b, g) {
+  var d = Math.PI / 180, x = b * d, y = g * d, z = a * d;
+  var cX = Math.cos(x / 2), cY = Math.cos(y / 2), cZ = Math.cos(z / 2), sX = Math.sin(x / 2), sY = Math.sin(y / 2), sZ = Math.sin(z / 2);
+  return [sX * cY * cZ - cX * sY * sZ, cX * sY * cZ + sX * cY * sZ, cX * cY * sZ + sX * sY * cZ, cX * cY * cZ - sX * sY * sZ];
+}
+function qAngle(a, b) { return 2 * Math.acos(Math.min(1, Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]))) * 180 / Math.PI; }
+function orPush(q) {
+  var t = phoneNow(), n = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  q = [q[0] / n, q[1] / n, q[2] / n, q[3] / n];
+  if (OR.q && t > OR.t) { var r = qAngle(OR.q, q) / (t - OR.t); if (isFinite(r)) OR.rate = 0.85 * OR.rate + 0.15 * r; }
+  OR.q = q; OR.t = t;
+}
+/* Heading (degrees) of the back camera's viewing direction around the vertical. */
+function heading() {
+  if (!OR.q) return null;
+  var q = OR.q, x = q[0], y = q[1], z = q[2], w = q[3], v = [0, 0, -1];
+  var tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  var f = [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz)];
+  return Math.atan2(f[1], f[0]) * 180 / Math.PI;
+}
+async function orStart() {
+  var DOE = window.DeviceOrientationEvent;
+  // iOS asks for permission, which must happen in the tap's handler (before anything slow)
+  var perm = DOE && DOE.requestPermission ? DOE.requestPermission().catch(function () {}) : null;
+  if (typeof window.RelativeOrientationSensor === "function") {
+    try {
+      var s = new RelativeOrientationSensor({frequency: 60, referenceFrame: "device"});
+      await new Promise(function (ok, no) {
+        var tm = setTimeout(function () { no(new Error("no reading")); }, 2000);
+        s.addEventListener("reading", function () { clearTimeout(tm); ok(); }, {once: true});
+        s.addEventListener("error", function (e) { clearTimeout(tm); no(e.error || new Error("sensor error")); }, {once: true});
+        s.start();
+      });
+      s.addEventListener("reading", function () { if (s.quaternion) orPush(s.quaternion); });
+      OR.sensor = s; OR.src = "sensor"; return OR.src;
+    } catch (e) { if (s) try { s.stop(); } catch (e2) {} }
+  }
+  if (perm) await perm;
+  OR.onev = function (e) { if (e.alpha != null && e.beta != null && e.gamma != null) orPush(eulerQ(e.alpha, e.beta, e.gamma)); };
+  window.addEventListener("deviceorientation", OR.onev);
+  OR.src = "deviceorientation"; return OR.src;
+}
+function orStop() {
+  if (OR.sensor) try { OR.sensor.stop(); } catch (e) {}
+  if (OR.onev) window.removeEventListener("deviceorientation", OR.onev);
+  OR.sensor = OR.onev = null; OR.q = null; OR.rate = 0;
+}
+/* camera */
+var CAM = {stream: null, track: null};
+async function camStart(full) {
+  var v = $("cam");
+  CAM.stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: "environment"},
+    width: {ideal: full ? 1920 : 1280}, height: {ideal: full ? 1080 : 720}, frameRate: {ideal: 30}}});
+  CAM.track = CAM.stream.getVideoTracks()[0];
+  try { await CAM.track.applyConstraints({advanced: [{zoom: 1}]}); } catch (e) {}   // phones with several lenses may switch
+  v.srcObject = CAM.stream;
+  await v.play();
+}
+async function camTry(c) { try { await CAM.track.applyConstraints({advanced: [c]}); return true; } catch (e) { return false; } }
+/* Lock exposure, focus and white balance where the browser offers it (the pattern needs steady brightness). */
+async function camLock() {
+  var caps = {}, cur = {};
+  try { caps = CAM.track.getCapabilities ? CAM.track.getCapabilities() : {}; cur = CAM.track.getSettings(); } catch (e) {}
+  if (caps.exposureMode && caps.exposureMode.indexOf("manual") >= 0) {
+    var c = {exposureMode: "manual"};
+    if (caps.exposureTime && cur.exposureTime) c.exposureTime = Math.min(cur.exposureTime, Math.max(caps.exposureTime.min, 333));
+    await camTry(c);
+  }
+  if (caps.focusMode && caps.focusMode.indexOf("manual") >= 0 && cur.focusDistance !== undefined) await camTry({focusMode: "manual", focusDistance: cur.focusDistance});
+  else if (caps.focusMode && caps.focusMode.indexOf("single-shot") >= 0) await camTry({focusMode: "single-shot"});
+  if (caps.whiteBalanceMode && caps.whiteBalanceMode.indexOf("manual") >= 0) {
+    var w = {whiteBalanceMode: "manual"};
+    if (cur.colorTemperature) w.colorTemperature = cur.colorTemperature;
+    await camTry(w);
+  }
+}
+function camStop() { if (CAM.stream) CAM.stream.getTracks().forEach(function (t) { t.stop(); }); CAM.stream = CAM.track = null; $("cam").srcObject = null; }
+function pickMime() {
+  var c = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  for (var i = 0; i < c.length; i++) if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(c[i])) return c[i];
+  return undefined;
+}
+/* the walk */
+var W = {state: "idle"};
+function walkReset() {
+  W = {state: "idle", visited: new Array(SECTORS).fill(false), h0: null, last: null, turned: 0, status: null, t0: 0,
+       rec: null, chunks: [], worker: null, lastSent: -1, gap: 0, timers: [], level: 0, levelChanges: 0, statusBusy: false};
+}
+walkReset();
+function setBanner(t) { $("banner").textContent = t || ""; }
+function setCstat(t) { $("cstat").textContent = t; }
+async function startWalk() {
+  if (W.state !== "idle") return;
+  err("");
+  var orient = orStart();   // first: iOS asks for the motion sensors only in the tap's handler
+  W.state = "starting";
+  $("bwalk").disabled = true;
+  try {
+    var src = await orient;
+    if (!st || !st.n) await refresh();
+    if (!st || !st.n) throw new Error("unknown LED count");
+    await loadEngine();
+    await camStart($("full").checked);
+    setCstat("Starting the pattern…");
+    showState(await jpost("/vol/scan", {on: true, level: +$("lvl").value}));
+    W.level = st.scan.level;
+    await new Promise(function (r) { setTimeout(r, 800); });   // let the exposure settle on the lit tree
+    await camLock();
+    keepAwake(true);
+    try { await document.documentElement.requestFullscreen(); } catch (e) {}
+    if (src !== "sensor") warnP("Using the basic orientation events (the motion sensor API isn't available); the ring may be less exact.");
+  } catch (e) {
+    W.state = "idle"; $("bwalk").disabled = false; camStop(); orStop();
+    var m = e && e.message || String(e);
+    if (/Permission|NotAllowed/i.test(e && e.name || m)) m = "the camera wasn't allowed: allow it for this site (lock icon next to the address), then try again";
+    err("Couldn't start: " + m);
+    pattern(false).catch(function () {});
+    return;
+  }
+  beginWalk();
+}
+function beginWalk() {
+  var v = $("cam");
+  show($("guide"), false);
+  W.state = "walking"; W.t0 = phoneNow(); window.__vol.phase = "walking";
+  show($("bwalk"), false); show($("bstop"), true); $("bstop").disabled = false;
+  setCstat("Walk slowly around the tree…");
+  $("camw").scrollIntoView({block: "start", behavior: "smooth"});
+  // the full-rate recording, processed when the walk ends
+  W.chunks = [];
+  var mime = pickMime();
+  try {
+    W.rec = new MediaRecorder(CAM.stream, {mimeType: mime, videoBitsPerSecond: $("full").checked ? 16000000 : 8000000});
+    W.rec.ondataavailable = function (e) { if (e.data && e.data.size) W.chunks.push(e.data); };
+    W.rec.start(1000);
+  } catch (e) { W.rec = null; err("This browser can't record the camera (" + e.message + ")."); stopWalk("no recorder"); return; }
+  // the live feedback: one worker with its own engine
+  var src = URL.createObjectURL(new Blob([$("wk").textContent], {type: "text/javascript"}));
+  W.worker = new Worker(src);
+  W.worker.onmessage = function (e) {
+    var m = e.data;
+    if (m.type === "ready") {
+      var lw = Math.min(LIVE_W, v.videoWidth), lh = Math.round(v.videoHeight * lw / v.videoWidth);
+      W.lw = lw; W.lh = lh;
+      W.worker.postMessage({cmd: "livestart", n: st.n, w: lw, h: lh});
+      liveLoop();
+    } else if (m.type === "livedone") W.nDone = (W.nDone || 0) + 1;
+    else if (m.type === "livestatus") { W.statusBusy = false; W.statusMs = m.ms; W.status = JSON.parse(m.status); renderStatus(); adaptLevel(); }
+    else if (m.type === "error") { console.error("live feedback: " + m.msg); warnP("Live feedback: " + m.msg); }
+  };
+  W.worker.postMessage({cmd: "init", module: ENG.module});
+  W.timers.push(setInterval(updateRing, 100));
+  W.timers.push(setInterval(function () {
+    if (W.state === "walking" && W.worker && !W.statusBusy) { W.statusBusy = true; W.worker.postMessage({cmd: "livestatus", elapsed: phoneNow() - W.t0}); }
+    if (W.state === "walking" && phoneNow() - W.t0 > 590) stopWalk("time limit");   // the pattern stops by itself at 10 min
+  }, 2500));
+}
+var LC = document.createElement("canvas");
+function liveLoop() {
+  var v = $("cam");
+  var next = function (cb) {
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(function (now, meta) { cb(meta.captureTime || meta.expectedDisplayTime || performance.now()); });
+    else requestAnimationFrame(function () { cb(performance.now()); });
+  };
+  var onFrame = function (ts) {
+    if (W.state !== "walking") return;
+    W.nFrames = (W.nFrames || 0) + 1;
+    // Times from the walk's start (phone clocks read ~1.7e9 s). Frames are queued in the worker,
+    // never dropped while it computes a status (a gap would break the LEDs' tracks), unless it
+    // falls 2 s behind. The spacing is random around 1/LIVE_FPS: every 4th frame of a steady
+    // 30 fps camera (133 ms) beats with the pattern's 200 ms slots, and for some phases a slot
+    // is never seen in its middle, so its bit never gets a vote and nothing decodes (TreeLights'
+    // live frames were irregular, from the network).
+    var t = phoneTime(ts) - W.t0;
+    if (t - W.lastSent >= W.gap && (W.nSent || 0) - (W.nDone || 0) < 2 * LIVE_FPS) {
+      W.lastSent = t;
+      W.gap = (0.72 + 0.56 * Math.random()) / LIVE_FPS;
+      LC.width = W.lw; LC.height = W.lh;
+      var cx = LC.getContext("2d", {willReadFrequently: true});
+      cx.drawImage(v, 0, 0, W.lw, W.lh);
+      var d = cx.getImageData(0, 0, W.lw, W.lh).data, n = W.lw * W.lh, g = new Uint8Array(n);
+      for (var i = 0, j = 1; i < n; i++, j += 4) g[i] = d[j];
+      W.worker.postMessage({cmd: "live", t: t, w: W.lw, h: W.lh, heading: heading(), buf: g.buffer}, [g.buffer]);
+      W.nSent = (W.nSent || 0) + 1;
+    }
+    next(onFrame);
+  };
+  next(onFrame);
+}
+function updateRing() {
+  var hd = heading();
+  if (hd !== null) {
+    if (W.h0 === null) W.h0 = hd;
+    if (W.last !== null) { var d = hd - W.last; d -= 360 * Math.round(d / 360); W.turned += d; }
+    W.last = hd;
+    var rel = (((hd - W.h0) % 360) + 360) % 360;
+    W.visited[Math.floor(rel / (360 / SECTORS)) % SECTORS] = true;
+  }
+  drawRing();
+  var warn = [];
+  if (OR.rate > MAX_RATE) warn.push("Slow down: turning too fast blurs the LEDs.");
+  ((W.status && W.status.warnings) || []).forEach(function (w) { if (WARN[w]) warn.push(WARN[w]); });
+  if (W.state === "walking") setBanner(warn.join(" "));
+  if (W.state === "walking" && Math.abs(W.turned) > 370 && W.status && W.status.covered >= SECTORS - 2)
+    setCstat("Full circle done. Tap Stop when you're back at the start.");
+}
+function drawRing() {
+  var c = $("ring"), x = c.getContext("2d"), Wd = c.width, m = Wd / 2, r = Wd * 0.4;
+  x.clearRect(0, 0, Wd, Wd);
+  var counts = (W.status && W.status.sectors) || [];
+  for (var k = 0; k < SECTORS; k++) {
+    var a0 = -Math.PI / 2 + k * 2 * Math.PI / SECTORS + 0.03, a1 = a0 + 2 * Math.PI / SECTORS - 0.06;
+    x.beginPath(); x.arc(m, m, r, a0, a1); x.lineWidth = Wd * 0.12;
+    x.strokeStyle = (counts[k] || 0) >= MIN_SECTOR ? "rgba(60,200,110,.9)" : W.visited[k] ? "rgba(240,190,60,.85)" : "rgba(255,255,255,.18)";
+    x.stroke();
+  }
+  if (W.last !== null && W.h0 !== null) {   // where the camera faces now
+    var rel = (W.last - W.h0) * Math.PI / 180 - Math.PI / 2;
+    x.beginPath(); x.arc(m + Math.cos(rel) * r, m + Math.sin(rel) * r, Wd * 0.05, 0, 2 * Math.PI); x.fillStyle = "#fff"; x.fill();
+  }
+  x.fillStyle = "#fff"; x.textAlign = "center"; x.textBaseline = "middle";
+  x.font = "600 " + Math.round(Wd * 0.11) + "px system-ui,sans-serif";
+  x.fillText(W.status && W.status.identified !== undefined ? String(W.status.identified) : "–", m, m - Wd * 0.03);
+  x.font = Math.round(Wd * 0.06) + "px system-ui,sans-serif";
+  x.fillText("LEDs found", m, m + Wd * 0.09);
+}
+function renderStatus() {
+  var s = W.status;
+  window.__vol.live = s;
+  window.__vol.liveFrames = {frames: W.nFrames || 0, sent: W.nSent || 0, done: W.nDone || 0, statusMs: Math.round(W.statusMs || 0)};
+  if (!s || W.state !== "walking") return;
+  var secs = Math.round(phoneNow() - W.t0);
+  setCstat(secs + " s · " + (s.locked ? "pattern locked" : "finding the pattern…") + " · " + (s.identified || 0) + " LEDs identified · " +
+    (s.covered || 0) + "/" + SECTORS + " sides covered");
+  updateRing();
+}
+/* The pattern's brightness is settled during the first two cycles, then left alone (TreeLights'
+   session._adapt_level): lower when most LEDs saturate, higher when they are very faint. WLED
+   applies a new level from the next pattern cycle. */
+function adaptLevel() {
+  var s = W.status;
+  if (!s || phoneNow() - W.t0 > 14.4 || W.levelChanges >= 2 || s.saturated_frac == null || s.median_peak == null) return;
+  var lv = W.level, nl = 0, mx = (st.scan && st.scan.level_max) || 255;
+  if (s.saturated_frac > 0.6 && lv > 12) nl = Math.floor(lv * 0.6);
+  else if (s.saturated_frac < 0.02 && s.median_peak < 25 && lv < 200 && lv < mx) nl = Math.min(mx, Math.floor(lv * 1.6) + 1);
+  if (!nl) return;
+  W.levelChanges++; W.level = nl;
+  jpost("/vol/scan", {on: true, level: nl}).then(function (x) { showState(x); W.level = x.scan.level; }).catch(function () {});
+}
+async function stopWalk(reason) {
+  if (W.state !== "walking") return;
+  W.state = "stopping"; $("bstop").disabled = true;
+  W.timers.forEach(function (t) { clearInterval(t); }); W.timers = [];
+  setBanner(""); setCstat("Stopping…");
+  var blob = null;
+  if (W.rec && W.rec.state !== "inactive") {
+    await new Promise(function (r) { W.rec.onstop = r; W.rec.stop(); });
+  }
+  if (W.chunks.length) blob = new Blob(W.chunks, {type: (W.rec && W.rec.mimeType) || "video/webm"});
+  if (W.worker) W.worker.terminate();
+  var found = W.status ? W.status.identified : 0, dur = phoneNow() - W.t0;
+  camStop(); orStop();
+  try { await document.exitFullscreen(); } catch (e) {}
+  try { showState(await jpost("/vol/scan", {on: false})); } catch (e) {}
+  walkReset();
+  show($("bstop"), false); show($("bwalk"), true); $("bwalk").disabled = false; show($("guide"), true);
+  setCstat("Camera off");
+  if (!blob) { err("No recording was made (" + reason + ")."); return; }
+  window.__vol.walkFound = found;
+  onFile(blob, dur);   // the map is built from the full-rate recording
+}
+$("bwalk").onclick = function () { startWalk(); };
+$("bstop").onclick = function () { stopWalk("stopped"); };
+/* plain http: the live scan needs the secure page that WLED serves on demand */
+$("bsecure").onclick = async function () {
+  var b = this, s = $("secst");
+  b.disabled = true; s.textContent = "Starting the secure page on WLED…"; err("");
+  try {
+    var x = await jpost("/vol/https", {on: true});
+    for (var i = 0; i < 20 && !(x.https && x.https.on); i++) {
+      if (x.https && x.https.error) throw new Error(x.https.error);
+      await new Promise(function (r) { setTimeout(r, 500); });
+      x = await api("/vol/state");
+    }
+    if (!(x.https && x.https.on)) throw new Error("it didn't start");
+    var port = x.https.port && x.https.port !== 443 ? ":" + x.https.port : "";
+    location.href = "https://" + location.hostname + port + "/vol";
+  } catch (e) { b.disabled = false; s.textContent = ""; err("Couldn't start the secure page: " + e.message); }
+};
+(function () {
+  var secure = window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
+  show($("insecure"), !secure); show($("live"), !!secure);
+  if (location.protocol === "https:") $("home").href = "http://" + location.hostname + "/";
+  drawRing();
+})();
 /* ---- result ---- */
 var PV = {pts: [], ay: 0.6, ax: 0.25, drag: null, raf: 0};
 function onDone(m) {
@@ -454,7 +816,14 @@ function draw() {
 $("bsave").onclick = async function () {
   var r = $("rmsg");
   try {
-    var s = await api("/vol/map", {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: vmap});
+    var s;
+    try { s = await api("/vol/map", {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: vmap}); }
+    catch (e) {
+      if (e.status) throw e;   // WLED answered: no retry
+      // a network error (a keep-alive connection that WLED just closed): once more
+      await new Promise(function (r) { setTimeout(r, 500); });
+      s = await api("/vol/map", {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: vmap});
+    }
     showState(s); r.className = "msg ok"; r.textContent = "Saved to WLED. Pick a “3D …” effect in WLED to use it.";
     window.__vol.saved = true; refresh();
   } catch (e) { r.className = "msg err"; r.textContent = "Saving failed: " + e.message; }

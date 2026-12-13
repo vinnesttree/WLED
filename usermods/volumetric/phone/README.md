@@ -10,6 +10,8 @@ nothing is installed on the phone and no internet is needed (see `native/WASM.md
   module named in its header; OpenCV's and scipy's parts are reimplemented (Nister's five-point
   solver with OpenCV's RANSAC, recoverPose, DLT triangulation, EPnP with RANSAC, LM refinement,
   Nelder-Mead).
+- `native/src/engine/live.rs`: the feedback while walking (the ring of sides covered, the LEDs
+  identified), TreeLights' `walk/session.py: live_status`.
 - `native/src/{ba,hyp,fill,track}.rs`: TreeLights' native kernels, used by the engine as they
   are by the Python pipeline.
 - `treelights/`: TreeLights' Python package, the reference the engine is tested against (and
@@ -36,6 +38,7 @@ pip install numpy scipy opencv-python-headless av pytest maturin
 (cd native && maturin develop --release)   # the native module, with the engine's test entry points
 native/build_wasm.sh                       # optional: the WebAssembly build (test_engine.py runs it under Node)
 pytest tests
+TREELIGHTS_SERVER=<TreeLights>/server pytest tests   # also the live feedback against TreeLights' live_status
 ```
 
 Without the native module the native and engine tests skip and the Python fallbacks run.

@@ -8,15 +8,19 @@ package stays the reference. On a simulated walk:
   - the whole scan: a map as good as PhoneScan.process's (both scored against the truth), and its
     VMAP exactly what wled_volumetric.encode_map makes of the engine's own map.json;
   - the WebAssembly build (native/wasm/engine.wasm, run under Node): the same blobs and the same
-    map as the native build. Skipped when Node or the built engine isn't found.
+    map as the native build. Skipped when Node or the built engine isn't found;
+  - the live feedback during a walk against TreeLights' own (walk/session.py), when a TreeLights
+    checkout is given (TREELIGHTS_SERVER=<TreeLights>/server).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -177,3 +181,55 @@ def test_wasm_build_matches_native(walk, tmp_path):
         assert np.abs(dn[k] - dw[k]).max() <= 4 / 8192  # libm differs between the targets in the last bits
     prog = json.loads((tmp_path / "out.progress.json").read_text())
     assert prog and prog[-1][0] == 1 and prog[-1][1] == 1.0
+
+
+TREELIGHTS_SERVER = Path(os.environ.get("TREELIGHTS_SERVER", "/nonexistent"))
+
+
+@pytest.mark.skipif(not (TREELIGHTS_SERVER / "treelights" / "walk" / "session.py").exists(),
+                    reason="the live reference is TreeLights' walk/session.py: set TREELIGHTS_SERVER to a TreeLights server/ checkout")
+def test_live_status_matches_treelights():
+    """The live feedback (engine/live.rs) against TreeLights' live_status, on the simulator's live
+    stream (8 frames/s with jitter, and its orientation log), status by status. Run in a separate
+    process: TreeLights' package has the same name as this folder's."""
+    code = r'''
+import sys, json, numpy as np
+sys.path.insert(0, sys.argv[1])
+import treelights_native as tn
+from treelights.sim.scene import Faults
+from treelights.sim.tree import make_tree
+from treelights.sim.walksim import WalkConfig, simulate, jpeg_rgb
+from treelights.walk.blobs import detect_blobs
+from treelights.walk.tracking import Frame
+from treelights.walk.session import live_status, LiveCoverage
+from treelights.walk import gyro
+n = 90
+k = (n / 600) ** 0.5
+tree = make_tree(n=n, seed=6, height=180 * k, base_radius=65 * k, bottom=25 * k)
+cap = simulate(tree, WalkConfig.uneven(duration=40.0, seed=6), Faults(), None)
+live = [(pt, detect_blobs(jpeg_rgb(j))) for pt, j, _q in cap.live]
+model = gyro.GyroModel(gyro.DEFAULT_M, False, 0.0, 0.0, 0.0, 0.0, False)
+t = np.array([f[0] for f in live])
+heading = np.array([model.heading_deg(q) for q in gyro.slerp_log(cap.log_t, cap.log_q, t)])
+at, nxt = [], t[0] + 2.5
+for i, tt in enumerate(t):
+    if tt >= nxt:
+        at.append((i, tt - t[0])); nxt += 2.5
+B = [f[1] for f in live]
+off = np.zeros(len(B) + 1, np.int64); off[1:] = np.cumsum([len(b) for b in B])
+eng = [json.loads(s) for s in tn.engine_live(n, cap.width, cap.height, t, np.ascontiguousarray(np.concatenate(B), np.float32),
+                                              off, heading, model.heading_deg(cap.log_q[0]), at)]
+cov, diffs = LiveCoverage(), []
+for (i, el), e in zip(at, eng):
+    lt = cap.log_t[cap.log_t <= t[i]]
+    p = live_status([Frame(f[0], f[1]) for f in live[:i + 1]], cap.width, cap.height, n, lt, cap.log_q[:len(lt)], el, cov)
+    for key in ("locked", "identified", "sectors", "covered", "warnings"):
+        if p.get(key) != e.get(key):
+            diffs.append((round(el, 1), key, p.get(key), e.get(key)))
+print(json.dumps({"updates": len(at), "diffs": diffs, "identified": eng[-1]["identified"], "covered": eng[-1]["covered"]}))
+'''
+    r = subprocess.run([sys.executable, "-c", code, str(TREELIGHTS_SERVER)], capture_output=True, text=True, timeout=1500)
+    assert r.returncode == 0, r.stderr[-2000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["updates"] >= 12 and not out["diffs"], out
+    assert out["identified"] >= 0.7 * 90 and out["covered"] >= 10   # the same as TreeLights (above); a sanity floor

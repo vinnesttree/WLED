@@ -21,12 +21,13 @@ extern "C" {
 
 struct State {
     scan: Option<Scan>,
+    live: Option<crate::engine::live::Live>,
     scratch: Scratch,
     out: [Vec<u8>; 4],
 }
 
 thread_local! {
-    static ST: RefCell<State> = RefCell::new(State { scan: None, scratch: Scratch::default(), out: Default::default() });
+    static ST: RefCell<State> = RefCell::new(State { scan: None, live: None, scratch: Scratch::default(), out: Default::default() });
 }
 
 fn set_err(st: &mut State, e: &str) {
@@ -188,4 +189,95 @@ pub extern "C" fn vs_out_len(k: u32) -> usize {
 #[no_mangle]
 pub extern "C" fn vs_frames() -> u32 {
     ST.with(|s| s.borrow().scan.as_ref().map_or(0, |sc| sc.frames() as u32))
+}
+
+/// Start the live feedback of a walk (n LEDs, live frames of w x h). 0 ok.
+#[no_mangle]
+pub extern "C" fn vs_live_start(n: u32, w: u32, h: u32) -> i32 {
+    ST.with(|s| {
+        s.borrow_mut().live = Some(crate::engine::live::Live::new(
+            n as usize, w as usize, h as usize,
+        ));
+        0
+    })
+}
+
+/// A live frame: k blob rows (from `vs_blobs`) at `ptr`, and the camera's heading in degrees
+/// (NaN: unknown).
+///
+/// # Safety
+/// `ptr` must point to `k * 6` readable f32 values (4-byte aligned).
+#[no_mangle]
+pub unsafe extern "C" fn vs_live_add(t: f64, ptr: *const f32, k: u32, heading: f64) -> i32 {
+    let b = if k == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(ptr, k as usize * NCOL)
+    };
+    ST.with(|s| match s.borrow_mut().live.as_mut() {
+        Some(l) => {
+            l.add(
+                t,
+                b,
+                if heading.is_finite() {
+                    Some(heading)
+                } else {
+                    None
+                },
+            );
+            0
+        }
+        None => -1,
+    })
+}
+
+/// The live status (JSON) at out 1. 0 ok.
+#[no_mangle]
+pub extern "C" fn vs_live_status(elapsed: f64) -> i32 {
+    ST.with(|s| {
+        let mut st = s.borrow_mut();
+        let st = &mut *st;
+        match st.live.as_mut() {
+            Some(l) => {
+                st.out[1] = l.status(elapsed).into_bytes();
+                0
+            }
+            None => -1,
+        }
+    })
+}
+
+/// A live frame: find its blobs (green channel, `w*h` bytes at `ptr`) and add them to the live
+/// feedback with the camera's heading (degrees; NaN: unknown). Returns the blob count, -1 if
+/// the live feedback wasn't started.
+///
+/// # Safety
+/// `ptr` must point to `w * h` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn vs_live_frame(
+    t: f64,
+    ptr: *const u8,
+    w: u32,
+    h: u32,
+    heading: f64,
+) -> i32 {
+    let g = std::slice::from_raw_parts(ptr, (w * h) as usize);
+    ST.with(|s| {
+        let mut st = s.borrow_mut();
+        let st = &mut *st;
+        let Some(live) = st.live.as_mut() else {
+            return -1;
+        };
+        let b = detect_blobs(g, w as usize, h as usize, &mut st.scratch);
+        live.add(
+            t,
+            &b,
+            if heading.is_finite() {
+                Some(heading)
+            } else {
+                None
+            },
+        );
+        (b.len() / NCOL) as i32
+    })
 }

@@ -1,7 +1,7 @@
 //! The scan pattern (walk/pattern.py, detection/binary.py) and finding its timing in the
 //! frames (walk/timing.py).
 
-use super::stats::{median, percentile, polyfit1, searchsorted_left};
+use super::stats::{median, np_sum_f64, percentile, polyfit1, searchsorted_left};
 
 pub const T_SLOT: f64 = 0.2;
 pub const N_SYNC: usize = 4;
@@ -174,9 +174,12 @@ fn is_code(p: f64) -> bool {
 
 /// Mean squared mismatch of the frames against the pattern at one offset.
 fn cost(t: &[f64], r: &[f64], offset: f64) -> f64 {
+    // The sums are numpy's pairwise ones, as walk/timing.py's vectorised `_cost`: the grid
+    // search's minimum can be a near-tie decided in the last bits.
     let n = t.len();
     let mut ks = Vec::with_capacity(n);
-    let (mut num, mut den) = (0.0f64, 0.0f64);
+    let mut wcr = Vec::with_capacity(n);
+    let mut den = 0.0f64;
     for (&tt, &rr) in t.iter().zip(r) {
         let u = (tt - offset) / T_SLOT;
         let k = u.floor();
@@ -184,11 +187,13 @@ fn cost(t: &[f64], r: &[f64], offset: f64) -> f64 {
         let k = k as i64;
         ks.push((k, ph));
         if ph > EDGE && ph < 1.0 - EDGE && is_code(template(k)) {
-            num += rr;
+            wcr.push(rr);
             den += 1.0;
+        } else {
+            wcr.push(0.0 * rr);
         }
     }
-    let level = (num / den.max(1.0)).clamp(0.3, 0.95);
+    let level = (np_sum_f64(&wcr) / den.max(1.0)).clamp(0.3, 0.95);
     let lv = |kk: i64| {
         let p = template(kk);
         if is_code(p) {
@@ -197,14 +202,17 @@ fn cost(t: &[f64], r: &[f64], offset: f64) -> f64 {
             p
         }
     };
-    let mut s = 0.0;
-    for (&(k, ph), &rr) in ks.iter().zip(r) {
-        let wp = (0.5 - ph / (2.0 * RAMP)).clamp(0.0, 0.5);
-        let wn = (0.5 - (1.0 - ph) / (2.0 * RAMP)).clamp(0.0, 0.5);
-        let pred = lv(k) * (1.0 - wp - wn) + lv(k - 1) * wp + lv(k + 1) * wn;
-        s += (rr - pred) * (rr - pred);
-    }
-    s / n.max(1) as f64
+    let sq: Vec<f64> = ks
+        .iter()
+        .zip(r)
+        .map(|(&(k, ph), &rr)| {
+            let wp = (0.5 - ph / (2.0 * RAMP)).clamp(0.0, 0.5);
+            let wn = (0.5 - (1.0 - ph) / (2.0 * RAMP)).clamp(0.0, 0.5);
+            let pred = lv(k) * (1.0 - wp - wn) + lv(k - 1) * wp + lv(k + 1) * wn;
+            (rr - pred) * (rr - pred)
+        })
+        .collect();
+    np_sum_f64(&sq) / n.max(1) as f64
 }
 
 /// The pattern's timing from the frames' total LED flux (walk/timing.py: estimate).
@@ -261,7 +269,7 @@ pub fn estimate(t: &[f64], flux: &[f64]) -> Timing {
             }
         }
         if lc[li] < 0.5 * typical {
-            pts.push((ts.iter().sum::<f64>() / ts.len() as f64, local[li]));
+            pts.push((np_sum_f64(&ts) / ts.len() as f64, local[li]));
         }
     }
     let (mut a, mut b) = (best, 0.0);
