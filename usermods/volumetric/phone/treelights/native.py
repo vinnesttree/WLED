@@ -1,4 +1,4 @@
-"""The optional Rust kernels (server/native, module `treelights_native`).
+"""The optional Rust kernels (phone/native, module `treelights_native`).
 
 `lib` is the native module, or None when it isn't installed or TREELIGHTS_NATIVE=0 is
 set. Every caller keeps its pure-Python implementation as the fallback, so the server

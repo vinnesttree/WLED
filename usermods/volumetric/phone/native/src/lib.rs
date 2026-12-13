@@ -16,6 +16,7 @@
 #![cfg_attr(not(any(feature = "python", feature = "wasm")), allow(dead_code))]
 
 mod ba;
+pub mod engine;
 mod fill;
 mod hyp;
 mod track;
@@ -61,6 +62,7 @@ mod py {
         super::fill::py::register(m)?;
         super::hyp::py::register(m)?;
         super::track::py::register(m)?;
+        super::engine::py::register(m)?;
         Ok(())
     }
 }

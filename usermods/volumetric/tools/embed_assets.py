@@ -4,10 +4,10 @@
 Runs as the usermod's PlatformIO library extra script (library.json: "build": {"extraScript":
 "tools/embed_assets.py"}) and standalone (`python3 usermods/volumetric/tools/embed_assets.py`).
 
-The Python bundle and the kernels are not embedded (flash budget): the page loads them from the
-device (/vol/py.zip, /vol/kernels.wasm, optional local copies) or else from jsDelivr, pinned to the
-last WLED commit that touched usermods/volumetric/assets, and checks their SHA-256 from
-assets/manifest.json. Both the URL and the hashes are baked into the page here.
+The scan engine (assets/WLED_volumetric_engine.wasm.gz, ~230 KB) is not embedded: the flash has
+no room for it next to WLED. It is installed once from the page onto the device's LittleFS, and
+the page loads it from there (/vol/engine.wasm). Its SHA-256 is baked into the page here, so the
+page can tell a missing or mismatched engine and ask for the right one.
 
   vol_assets.h:  static const uint8_t VOL_PAGE_GZ[] PROGMEM = {...};  static const size_t VOL_PAGE_GZ_LEN = ...;
 """
@@ -15,17 +15,14 @@ assets/manifest.json. Both the URL and the hashes are baked into the page here.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import io
-import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
-REPO_SLUG = "vinnesttree/WLED"
-ASSET_DIR = "usermods/volumetric/assets"
-CDN = "https://cdn.jsdelivr.net/gh/{slug}@{commit}/{dir}/"
+ENGINE = "assets/WLED_volumetric_engine.wasm.gz"
 
 
 _LIB_PATH: str | None = None  # set by PlatformIO (the library's folder)
@@ -38,32 +35,6 @@ def _usermod_dir() -> Path:
         return Path(__file__).resolve().parent.parent
     except NameError:  # PlatformIO runs library scripts with the library folder as working directory
         return Path(os.getcwd()).resolve()
-
-
-def _git(cwd: Path, *args: str) -> str | None:
-    try:
-        r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return r.stdout.strip() if r.returncode == 0 else None
-
-
-def asset_commit(umdir: Path) -> tuple[str, list[str]]:
-    """The last commit touching the assets folder; warnings (git missing, uncommitted assets)."""
-    warns = []
-    top = _git(umdir, "rev-parse", "--show-toplevel")
-    if not top:
-        return "main", ["git not available: the page loads the Python bundle from the 'main' branch"]
-    rel = os.path.relpath(umdir / "assets", top).replace(os.sep, "/")
-    commit = _git(Path(top), "log", "-1", "--format=%H", "--", rel)
-    if not commit:
-        return "main", [f"{rel} has no commit yet: the page loads the Python bundle from the 'main' branch "
-                        "(commit and push the assets, then rebuild)"]
-    dirty = _git(Path(top), "status", "--porcelain", "--", rel)
-    if dirty:
-        warns.append(f"{rel} has uncommitted changes: the page points at {commit[:10]}, whose assets differ "
-                     "(their checksums won't match until the assets are committed, pushed and the firmware rebuilt)")
-    return commit, warns
 
 
 def minify(html: str) -> str:
@@ -94,35 +65,30 @@ def minify(html: str) -> str:
     return "".join(out)
 
 
-def render_page(umdir: Path, base_url: str | None = None, shas: dict | None = None) -> tuple[str, dict]:
-    """The page with its constants filled in; info (commit, URL, warnings)."""
+def engine_sha(umdir: Path) -> tuple[str, list[str]]:
+    """SHA-256 of the engine (the WebAssembly module itself, not its gzip); warnings."""
+    p = umdir / ENGINE
+    try:
+        raw = gzip.decompress(p.read_bytes())
+    except (OSError, EOFError, gzip.BadGzipFile) as e:
+        return "", [f"{p} missing or unreadable ({e}): the page won't check the engine's version "
+                    "(build it with tools/build_engine.py)"]
+    if raw[:4] != b"\0asm":
+        return "", [f"{p} is not a WebAssembly module"]
+    return hashlib.sha256(raw).hexdigest(), []
+
+
+def render_page(umdir: Path, sha: str | None = None) -> tuple[str, dict]:
+    """The page with its constants filled in; info (engine SHA-256, warnings)."""
     html = (umdir / "web" / "index.html").read_text("utf-8")
     info: dict = {"warnings": []}
-    if base_url is None:
-        commit, w = asset_commit(umdir)
+    if sha is None:
+        sha, w = engine_sha(umdir)
         info["warnings"] += w
-        info["commit"] = commit
-        base_url = CDN.format(slug=REPO_SLUG, commit=commit, dir=ASSET_DIR)
-    if shas is None:
-        shas = {}
-        mf = umdir / "assets" / "manifest.json"
-        try:
-            files = json.loads(mf.read_text("utf-8")).get("files", {})
-            shas = {k: v["sha256"] for k, v in files.items()}
-        except (OSError, ValueError, KeyError):
-            info["warnings"].append(f"{mf} missing or unreadable: run tools/build_assets.py")
-    if "py_bundle.zip" not in shas:
-        info["warnings"].append("no py_bundle.zip checksum: the page can't verify the Python bundle")
-    if "treelights_native.wasm" not in shas:
-        info["warnings"].append("no kernels (treelights_native.wasm): the page will use the Python fallbacks")
-    info["base_url"] = base_url
-    rep = {"__ASSET_BASE__": base_url, "__SHA_PYZIP__": shas.get("py_bundle.zip", ""),
-           "__SHA_WASM__": shas.get("treelights_native.wasm", "")}
-    for k, v in rep.items():
-        if k not in html:
-            raise RuntimeError(f"placeholder {k} missing from web/index.html")
-        html = html.replace(k, v)
-    return html, info
+    info["engine_sha"] = sha
+    if "__ENGINE_SHA__" not in html:
+        raise RuntimeError("placeholder __ENGINE_SHA__ missing from web/index.html")
+    return html.replace("__ENGINE_SHA__", sha), info
 
 
 def gzip_bytes(data: bytes) -> bytes:
@@ -144,7 +110,7 @@ def build(umdir: Path | None = None, quiet: bool = False) -> dict:
     page = minify(html).encode("utf-8")
     gz = gzip_bytes(page)
     head = ("// Generated by tools/embed_assets.py from web/index.html - do not edit.\n"
-            f"// Assets: {info['base_url']}\n#pragma once\n#include <stdint.h>\n#include <stddef.h>\n"
+            f"// Scan engine SHA-256: {info['engine_sha'] or 'unknown'}\n#pragma once\n#include <stdint.h>\n#include <stddef.h>\n"
             "#ifndef PROGMEM\n#define PROGMEM\n#endif\n\n")
     text = head + c_array("VOL_PAGE_GZ", gz)
     out = umdir / "vol_assets.h"

@@ -1,33 +1,15 @@
-// Drives the phone page in Playwright's Chromium for test_e2e_browser.py.
-// node e2e_driver.cjs '<json: {url, video, pyodideDir, timeoutS, headless, verbose, screenshot}>'  -> JSON result on the last stdout line.
+// Drives the phone page in Playwright's Chromium for test_e2e_browser.py, offline.
+// node e2e_driver.cjs '<json: {url, video, engine, timeoutS, headless, verbose, fast, screenshot}>'  -> JSON result on the last stdout line.
 "use strict";
-const fs = require("fs");
-const path = require("path");
 const { chromium } = require("playwright");
-
-const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 
 (async () => {
   const a = JSON.parse(process.argv[2]);
   const browser = await chromium.launch({ headless: a.headless !== false, args: ["--autoplay-policy=no-user-gesture-required"] });
   const ctx = await browser.newContext({ viewport: { width: 412, height: 860 }, isMobile: true, hasTouch: true });
   const external = [];
-  // Pyodide from a local copy if given, else from the CDN; nothing else may leave the mock WLED
-  // (other attempts are recorded and aborted).
-  await ctx.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => {
-    const u = route.request().url();
-    if (u.startsWith(PYODIDE)) {
-      if (!a.pyodideDir) return route.continue();
-      const f = path.join(a.pyodideDir, path.basename(new URL(u).pathname));
-      if (fs.existsSync(f)) {
-        const ct = f.endsWith(".wasm") ? "application/wasm" : /\.m?js$/.test(f) ? "text/javascript" :
-          f.endsWith(".json") ? "application/json" : "application/octet-stream";
-        return route.fulfill({ path: f, headers: { "content-type": ct, "access-control-allow-origin": "*" } });
-      }
-    }
-    external.push(u);
-    return route.abort();
-  });
+  // Nothing may leave the mock WLED: record and abort every other request.
+  await ctx.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => { external.push(route.request().url()); return route.abort(); });
   const page = await ctx.newPage();
   const logs = [];
   const log = (s) => { logs.push(s); if (a.verbose) console.error(s); };
@@ -36,11 +18,21 @@ const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
   page.on("worker", (w) => w.on("console", (m) => log("worker: " + m.text())));
   const t0 = Date.now();
   let result = {};
+  const cardShown = () => page.evaluate(() => !document.getElementById("c0").classList.contains("h"));
   try {
     await page.goto(a.url, { waitUntil: "load" });
     await page.waitForFunction(() => /LEDs/.test(document.getElementById("dev").textContent), null, { timeout: 15000 });
     result.device = await page.textContent("#dev");
-    await page.click("#bon");  // start the pattern (also starts loading the engine)
+    // a first-time device: the page asks for the engine; install it with the button
+    await page.waitForFunction(() => window.__vol.engine === "missing", null, { timeout: 15000 });
+    result.cardBefore = await cardShown();
+    await page.setInputFiles("#feng", a.engine);
+    await page.waitForFunction(() => /Installed|Couldn't/.test(document.getElementById("engst").textContent + document.getElementById("err").textContent),
+      null, { timeout: 30000 });
+    result.install = (await page.textContent("#engst")) || (await page.textContent("#err"));
+    result.cardAfter = await cardShown();
+    if (a.fast) await page.check("#fast");
+    await page.click("#bon");
     await page.waitForFunction(() => /Pattern on/.test(document.getElementById("pst").textContent), null, { timeout: 10000 });
     await page.setInputFiles("#fpick", a.video);
     let lastTxt = "";

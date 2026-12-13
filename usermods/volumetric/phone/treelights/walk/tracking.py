@@ -295,7 +295,7 @@ def track(frames: list[Frame], K: np.ndarray | None = None, use_gyro: bool = Tru
 
 
 def _track_native(frames: list[Frame], K: np.ndarray | None, use_gyro: bool, progress) -> TrackSet:
-    """track() in Rust (server/native/src/track.rs): the same loop, without the
+    """track() in Rust (phone/native/src/track.rs): the same loop, without the
     experimental local motion field. The gyro homographies are computed here, as above."""
     nf = len(frames)
     blobs = [np.asarray(fr.blobs, float).reshape(len(fr.blobs), -1) if len(fr.blobs) else np.zeros((0, 6))

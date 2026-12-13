@@ -1,44 +1,50 @@
-# phone/ — the TreeLights code the phone runs
+# phone/ — the scan engine and its Python reference
 
-This folder is a copy of TreeLights' `server/` subset that the `/vol` page runs on the phone in
-Pyodide: the `treelights` Python package, the Rust kernels (`native/`) and their tests. It lives
-here so the usermod builds and tests without a TreeLights checkout.
+The `/vol` page processes the walk-around video on the phone. It runs the **scan engine**: this
+folder's Rust crate (`native/`) compiled to WebAssembly, which the ESP32 stores and serves, so
+nothing is installed on the phone and no internet is needed (see `native/WASM.md`).
 
-Copied from TreeLights `server/` at d3f39cf (TreeLights `main`) plus the changes made for this
-usermod, which are not on TreeLights `main`:
+- `native/src/engine/`: the engine. Blob detection per frame, then the walk processing
+  (timing, tracking, decoding, keyframes) and the solver (cameras, hypotheses, chain, filling),
+  and the map in the firmware's binary format (VMAP). Each file ports the TreeLights Python
+  module named in its header; OpenCV's and scipy's parts are reimplemented (Nister's five-point
+  solver with OpenCV's RANSAC, recoverPose, DLT triangulation, EPnP with RANSAC, LM refinement,
+  Nelder-Mead).
+- `native/src/{ba,hyp,fill,track}.rs`: TreeLights' native kernels, used by the engine as they
+  are by the Python pipeline.
+- `treelights/`: TreeLights' Python package, the reference the engine is tested against (and
+  the walk simulator the tests use). It is not shipped to the phone.
+- `tests/`: the Python pipeline's tests, the kernels against Python (`test_native_*.py`), and
+  the engine against the Python pipeline (`test_engine.py`).
 
-- `native/src/wasm.rs`, `native/build_wasm.sh`, `native/WASM.md` and the `wasm` cargo feature:
-  the kernels built for `wasm32-unknown-unknown` with a C ABI and no imports. To make that
-  possible `native/Cargo.toml` gained the `python`/`parallel`/`wasm` features and
-  `src/{ba,fill,hyp,track,lib}.rs` were split into plain-Rust kernels and PyO3 wrappers.
-- `treelights/pyodide/treelights_native.py`: the shim that presents the wasm kernels to Python
-  as the `treelights_native` module.
-- `treelights/wled_volumetric.py`: the VMAP map encoder/decoder and `PhoneScan`, the walk
-  processing the page runs.
+Copied from TreeLights `server/` at d3f39cf (TreeLights `main`), plus, not on TreeLights `main`:
+
+- `native/src/engine/`, `native/src/wasm.rs`, `native/build_wasm.sh`, `native/WASM.md` and the
+  `wasm` cargo feature. To build without Python, `native/Cargo.toml` gained the
+  `python`/`parallel`/`wasm` features and `src/{ba,fill,hyp,track,lib}.rs` were split into
+  plain-Rust kernels and PyO3 wrappers.
+- `treelights/wled_volumetric.py`: the VMAP encoder/decoder and `PhoneScan`, the reference for
+  the engine's top level.
 - `treelights/walk/blobs.py`: `detect_blobs` also accepts a 2-D (green channel) frame.
-- `tests/test_native_wasm.py`, `tests/test_wled_volumetric.py`.
-
-`server/...` in comments inside `treelights/` refers to this folder (`phone/...`). Those files
-were left as copied because they go into `assets/py_bundle.zip`, whose hash the page pins.
+- `tests/test_engine.py`, `tests/wasm_engine.mjs`, `tests/test_wled_volumetric.py`.
 
 ## Tests
 
 ```sh
 cd usermods/volumetric/phone
-pip install -r <TreeLights>/server/requirements.lock   # or numpy scipy opencv-python-headless pytest
-(cd native && maturin develop --release)               # optional: the native kernels
+pip install numpy scipy opencv-python-headless av pytest maturin
+(cd native && maturin develop --release)   # the native module, with the engine's test entry points
+native/build_wasm.sh                       # optional: the WebAssembly build (test_engine.py runs it under Node)
 pytest tests
 ```
 
-Without the native module the native tests skip and the Python fallbacks run.
-`test_native_wasm.py` also needs Node and a Pyodide distribution (see its docstring).
+Without the native module the native and engine tests skip and the Python fallbacks run.
 
-## Rebuilding the page's assets
+## Rebuilding the engine
 
 ```sh
-phone/native/build_wasm.sh                   # -> phone/native/wasm/treelights_native.wasm
-python tools/build_assets.py                 # -> assets/py_bundle.zip, treelights_native.wasm, manifest.json
+python3 tools/build_engine.py   # runs native/build_wasm.sh -> assets/WLED_volumetric_engine.wasm.gz
 ```
 
-Commit `assets/` first; the firmware pins the page's asset URLs to that commit when it is built
-(see ../readme.md).
+Then rebuild the firmware: the page checks the engine on the device by its SHA-256, which is
+baked into the page at build time (`tools/embed_assets.py`).

@@ -1,83 +1,66 @@
-# The kernels as WebAssembly
+# The scan engine as WebAssembly
 
-The same Rust kernels as the PyO3 module, built for `wasm32-unknown-unknown` so that the
-Python pipeline can use them in Pyodide (in the browser), where the pure-Python fallbacks
-are far too slow.
+The phone page (`usermods/volumetric/web/index.html`) runs the whole scan in this crate,
+compiled for `wasm32-unknown-unknown`: blob detection on every video frame, then the walk
+processing and the solver (`src/engine/`, ports of the Python modules named in each file's
+header, on top of the native kernels `ba`, `hyp`, `fill`, `track`). No Pyodide, numpy, scipy
+or OpenCV: the page needs only this module, which the ESP32 stores and serves, so scanning works
+without internet.
 
 ## Build
 
 ```sh
 rustup target add wasm32-unknown-unknown   # once
-phone/native/build_wasm.sh                # -> phone/native/wasm/treelights_native.wasm
+phone/native/build_wasm.sh                # -> phone/native/wasm/engine.wasm (~600 KB, ~230 KB gzipped)
+python3 tools/build_engine.py --no-build  # -> assets/WLED_volumetric_engine.wasm.gz (what WLED stores)
 ```
 
-That is `cargo build --release --target wasm32-unknown-unknown --no-default-features
---features wasm` (opt-level 3, fat LTO, one codegen unit, symbols stripped, panic = abort),
-copied to `wasm/`. Cargo features:
+That is `cargo build --release --target wasm32-unknown-unknown --no-default-features --features
+wasm` with SIMD128 enabled, optimised for size (`opt-level=s`, fat LTO, one codegen unit,
+symbols stripped, panic = abort). The per-pixel loops of the blob detector use SIMD128
+explicitly, so they stay fast at that optimisation level (~95 ms for a 1080p frame in Node on
+a desktop core). SIMD128 needs Chrome 91+ or Safari 16.4+.
+
+Cargo features:
 
 | feature | default | what |
 |---|---|---|
-| `python` | yes | the PyO3 module `treelights_native` (maturin) |
+| `python` | yes | the PyO3 module `treelights_native` (maturin), with the engine's test entry points (`engine_*`) |
 | `parallel` | yes | rayon for the per-LED hypotheses; without it the same loop runs sequentially, with identical results |
-| `wasm` | no | the C ABI below (`src/wasm.rs`) |
+| `wasm` | no | the engine's C ABI below (`src/wasm.rs`) |
 
-## JavaScript side
+## Interface
 
-The module has **no imports** and exports its memory:
+One scan per instance; the page runs one instance per Web Worker. The module imports one
+function and exports its memory:
 
 ```js
-const bytes = await (await fetch("treelights_native.wasm")).arrayBuffer();
-globalThis.treelightsNative = (await WebAssembly.instantiate(bytes, {})).instance.exports;
-// then, in Pyodide: sys.path holds the directory of treelights_native.py (the shim)
+const { instance } = await WebAssembly.instantiate(bytes, {
+  env: { vs_progress(stage, frac, ptr, len) { /* stage 0 decode, 1 solve; detail: UTF-8 at ptr */ } },
+});
 ```
-
-The shim `phone/treelights/pyodide/treelights_native.py` must be importable as
-`treelights_native`; `treelights/native.py` then loads it like the PyO3 module. It has the
-same functions, arguments, dtypes and results. If `globalThis.treelightsNative` is missing,
-importing it raises ImportError and the Python fallbacks are used. One instance serves one
-Pyodide (calls are synchronous; no threads).
-
-## Exports
-
-All pointers and sizes are i32. Every kernel takes one input blob and returns a new result
-blob, which the caller frees.
 
 | export | |
 |---|---|
 | `memory` | the linear memory (re-create views after any call: it may grow) |
-| `tl_alloc(size) -> ptr` | allocate `size` bytes, 8-byte aligned (0: out of memory) |
-| `tl_free(ptr, size)` | free memory from `tl_alloc`, or a result blob (`size` = its total bytes) |
-| `tl_version() -> blob` | the crate version (u8 item, UTF-8) |
-| `tl_ba_minimize(in) -> blob` | `ba_minimize`: inputs in the order of the Python signature |
-| `tl_ba_residuals(in) -> blob` | `ba_residuals` |
-| `tl_solve_gap(in) -> blob` | `solve_gap` (`b` may be a none item) |
-| `tl_build_hypotheses(in) -> blob` | `build_hypotheses` |
-| `tl_refine_points(in) -> blob` | `refine_points` |
-| `tl_track_new(in) -> blob` | `track` without `progress` (`has_h` as u8): a blob with one i64 scalar, the run's handle; the input can be freed at once |
-| `tl_track_step(handle, n) -> frames` | process up to `n` more frames; returns the frames done so far |
-| `tl_track_finish(handle) -> blob` | finish the frames left and free the run: (rows, n_tracks, shifts) |
-| `tl_track_drop(handle)` | free a run without finishing it |
+| `vs_alloc(size) -> ptr` / `vs_free(ptr, size)` | memory for inputs (8-byte aligned) |
+| `vs_start(n) -> 0 / -1` | start a scan of `n` LEDs (1..2048) |
+| `vs_frame(t, ptr, w, h) -> k / -1` | find the blobs of a frame (green channel, `w*h` bytes at `ptr`) and keep them; `t` in seconds |
+| `vs_blobs(ptr, w, h) -> k` | find a frame's blobs without keeping them: `k` rows of 6 f32 (x, y, flux, peak, sharpness, saturated) at output 0 |
+| `vs_add_blobs(t, ptr, k, w, h) -> k / -1` | keep `k` rows from `vs_blobs` (of another instance) |
+| `vs_process(height_cm) -> 0 / -1` | build the map (`height_cm <= 0`: unknown); reports progress through `vs_progress` |
+| `vs_out_ptr(i)` / `vs_out_len(i)` | outputs: 0 the map JSON (or `vs_blobs`' rows), 1 the summary JSON, 2 the VMAP bytes for WLED, 3 the error message after -1 |
+| `vs_frames() -> n` | frames kept so far |
 
-`track` runs in steps so that the shim calls `progress` at the same frames as the native
-module (every 1% of the frames).
+The page spreads the frames over its workers with `vs_blobs`, hands every frame's rows to the
+first worker with `vs_add_blobs`, and calls `vs_process` there. Error messages are the ones the
+Python pipeline gives (for example "No LEDs were identified in the walk. …").
 
-## Blobs
+A panic (a bug, not bad input) traps: the call throws a JavaScript RuntimeError.
 
-Inputs and results use one format: little-endian, the blob 8-byte aligned.
+## Tests
 
-```
-header, 16 bytes: u32 total bytes, u32 number of items, i32 status (0 ok, 1 error), u32 0
-item:             u8 dtype, u8 ndim, u16 0, u32 shape[ndim], zero padding to a multiple of 8,
-                  the data in C order, zero padding to a multiple of 8
-dtype:            0 none (ndim 0, no data), 1 f64, 2 i64, 3 u8
-```
-
-Scalars are 0-d items (floats f64; ints and bools i64). Results are the arrays of the Python
-function, in order; an i64 scalar is returned to Python as int. A result with status 1 holds
-one u8 item, the error message: the shim raises ValueError with it, where the PyO3 module
-raises ValueError with the same message. The shim checks dtypes and dimensions itself
-(converting arrays to the dtype the kernel takes, TypeError on the wrong number of
-dimensions).
-
-A panic (a bug, not bad input) traps: the call raises a JavaScript RuntimeError in Python.
-The instance can still be used, but memory held by the failed call is not freed.
+`phone/tests/test_engine.py` compares the engine with the Python pipeline on a simulated walk
+(blobs, the walk stage's observations, the map's accuracy, the VMAP bytes against
+`encode_map`), and runs this WebAssembly build under Node (`tests/wasm_engine.mjs`) against the
+native build.

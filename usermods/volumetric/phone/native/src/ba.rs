@@ -615,6 +615,7 @@ pub fn ba_minimize(
     Ok(minimise(&pb, x0.to_vec(), max_nfev))
 }
 
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 /// Residuals and the gradient of the robust cost (exact) at x: enough to check the
 /// Jacobian against finite differences of the cost in tests.
 pub fn ba_residuals(inp: &BaInput, x: &[f64]) -> Result<(Vec<f64>, Vec<f64>), String> {

@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-"""End-to-end test of the phone page in a real browser (Playwright's Chromium, driven from Node).
+"""End-to-end test of the phone page in a real browser (Playwright's Chromium, driven from Node),
+fully offline: every request that leaves the mock WLED is aborted and fails the test.
 
     /path/to/venv/bin/python usermods/volumetric/tools/test_e2e_browser.py
 
-1. Simulates a walk around a small tree with TreeLights' simulator (an mp4), transcoded to WebM VP9
-   (Playwright's Chromium has no H.264).
+1. Simulates a walk around a small tree with TreeLights' simulator (phone/treelights/sim; an
+   mp4), transcoded to WebM VP9 (Playwright's Chromium has no H.264).
 2. Builds the page exactly as the firmware embeds it (tools/embed_assets.py -> vol_assets.h) and
-   serves it from a mock WLED (Python stdlib): /vol (gzipped), /json/info, /vol/state, /vol/scan,
-   /vol/map, and the device copies /vol/py.zip and /vol/kernels.wasm from assets/ (so the test
-   doesn't depend on the assets being pushed). The page is served byte for byte as embedded.
-   With --pyodide, the browser's requests for Pyodide's CDN URL are answered from that local copy
-   (Playwright routing), else they go to the CDN. Any other
-   external request is aborted and fails the test (with --no-kernels, the expected attempt to fetch
-   the kernels from jsDelivr is allowed and aborted).
-3. Drives the page: Start pattern, choose the video, wait for the map, Save to WLED. Checks the
-   pattern calls and decodes the posted VMAP map: measured LEDs vs the simulator's truth after a
+   serves it from a mock WLED (Python stdlib) that behaves like the usermod: /vol (gzipped),
+   /json/info, /vol/state, /vol/scan, /vol/map, and the scan engine: GET /vol/engine.wasm (404
+   until installed, then gzipped with Content-Encoding: gzip) and POST /vol/engine.
+3. Drives the page like a first-time user: the device has no engine, so the page shows the install
+   card; the test installs assets/WLED_volumetric_engine.wasm.gz through its button (the mock
+   answers the first upload with 507, as the usermod does when cached loops fill LittleFS, so the
+   page's retry is exercised too). Then Start
+   pattern, choose the video, wait for the map, Save to WLED. Checks the pattern calls, the
+   install, and decodes the posted VMAP map: measured LEDs vs the simulator's truth after a
    similarity alignment.
 
-Needs: node with `playwright` (require-able) and its Chromium, ffmpeg, and a Python with TreeLights'
-dependencies (numpy, opencv, av, scipy).
+Needs: node with `playwright` (require-able) and its Chromium, ffmpeg, and a Python with numpy,
+scipy, opencv and av (for the simulator and the map decoder).
 """
 
 from __future__ import annotations
@@ -44,10 +45,10 @@ sys.path.insert(0, str(HERE))
 import embed_assets  # noqa: E402
 
 
-def simulate_walk(treelights: Path, work: Path, n: int, duration: float, seed: int) -> tuple[Path, np.ndarray]:
+def simulate_walk(treelights: Path, work: Path, n: int, duration: float, seed: int, size: tuple[int, int] = (960, 540)) -> tuple[Path, np.ndarray]:
     """WebM VP9 of a simulated walk and the true LED positions (cached in `work`)."""
     sys.path.insert(0, str(treelights))
-    tag = f"walk_n{n}_d{duration:g}_s{seed}"
+    tag = f"walk_n{n}_d{duration:g}_s{seed}" + ("" if size == (960, 540) else f"_{size[0]}x{size[1]}")
     webm, truth = work / f"{tag}.webm", work / f"{tag}.npy"
     if webm.exists() and truth.exists():
         return webm, np.load(truth)
@@ -60,7 +61,7 @@ def simulate_walk(treelights: Path, work: Path, n: int, duration: float, seed: i
     cfg = WalkConfig(duration=duration, seed=seed, led_stale_prob=0.02)
     mp4 = work / f"{tag}.mp4"
     t = time.time()
-    simulate(tree, cfg, Faults(foliage=0.0, glint_prob=0.1, noise_sigma=1.5), str(mp4))
+    simulate(tree, cfg, Faults(foliage=0.0, glint_prob=0.1, noise_sigma=1.5), str(mp4), width=size[0], height=size[1])
     print(f"simulated {duration:g} s walk, {n} LEDs in {time.time() - t:.0f} s")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4), "-c:v", "libvpx-vp9", "-crf", "20", "-b:v", "0",
                     "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-an", str(webm)], check=True)
@@ -76,8 +77,11 @@ def page_from_header(h: Path) -> bytes:
 
 
 class MockWled:
-    def __init__(self, n: int, page_gz: bytes, assets: Path, kernels: bool = True):
-        self.n, self.page_gz, self.assets, self.kernels = n, page_gz, assets, kernels
+    def __init__(self, n: int, page_gz: bytes, engine_gz: bytes | None = None, full_once: bool = True):
+        self.n, self.page_gz, self.engine_gz = n, page_gz, engine_gz
+        self.full_once = full_once  # the first install finds LittleFS full (cached loops), as on a busy device
+        self.installs: list[int] = []
+        self.install_attempts = 0
         self.scan_calls: list[dict] = []
         self.maps: list[bytes] = []
         self.requests: list[str] = []
@@ -109,12 +113,11 @@ class MockWled:
                     self._json({"name": "Mock WLED", "ver": "0.16", "leds": {"count": mock.n}})
                 elif p == "/vol/state":
                     self._json(mock.state())
-                elif p in ("/vol/py.zip", "/vol/kernels.wasm"):
-                    f = mock.assets / ("py_bundle.zip" if p.endswith("zip") else "treelights_native.wasm")
-                    if f.exists() and (mock.kernels or f.suffix != ".wasm"):
-                        self._send(200, f.read_bytes(), "application/octet-stream")
-                    else:
+                elif p == "/vol/engine.wasm":
+                    if mock.engine_gz is None:
                         self._send(404, b"not found", "text/plain")
+                    else:
+                        self._send(200, mock.engine_gz, "application/wasm", {"Content-Encoding": "gzip", "Cache-Control": "no-cache"})
                 else:
                     self._send(404, b"not found", "text/plain")
 
@@ -127,6 +130,15 @@ class MockWled:
                     mock.scan["on"] = bool(o.get("on"))
                     if "level" in o:
                         mock.scan["level"] = min(int(o["level"]), mock.scan["level_max"])
+                    self._json(mock.state())
+                elif self.path == "/vol/engine":
+                    mock.install_attempts += 1
+                    if body[:2] != b"\x1f\x8b" or len(body) < 18:
+                        return self._send(400, b'{"error":"not gzip"}')
+                    if mock.full_once and mock.install_attempts == 1:
+                        return self._send(507, b'{"error":"space"}')
+                    mock.engine_gz = body
+                    mock.installs.append(len(body))
                     self._json(mock.state())
                 elif self.path == "/vol/map":
                     if self.headers.get("Content-Type") != "application/octet-stream" or body[:4] != b"VMAP":
@@ -144,7 +156,8 @@ class MockWled:
         m = {"present": False}
         if self.maps:
             m = {"present": True, "n": self.n, "id": 1, "measured": 0, "span_cm": 0}
-        return {"n": self.n, "scan": dict(self.scan), "map": m, "fw": "vol-1"}
+        e = {"present": self.engine_gz is not None, "bytes": len(self.engine_gz or b"")}
+        return {"n": self.n, "scan": dict(self.scan), "map": m, "engine": e, "fw": "vol-2"}
 
 
 def align_error(P: np.ndarray, Y: np.ndarray):
@@ -162,15 +175,18 @@ def run(a) -> int:
 
     work = Path(a.work)
     work.mkdir(parents=True, exist_ok=True)
-    video, truth = simulate_walk(Path(a.src), work, a.n, a.duration, a.seed)
+    video, truth = simulate_walk(Path(a.src), work, a.n, a.duration, a.seed, (a.width, a.height))
     info = embed_assets.build(UMDIR)
     page_gz = page_from_header(Path(info["header"]))
     assert gzip.decompress(page_gz).startswith(b"<!DOCTYPE html>")
-    mock = MockWled(a.n, page_gz, UMDIR / "assets", kernels=not a.no_kernels)
-    print(f"page {info['gz_bytes']} bytes gzipped; mock WLED on port {mock.port}")
-    args = {"url": f"http://127.0.0.1:{mock.port}/vol", "video": str(video), "timeoutS": a.timeout,
-            "pyodideDir": a.pyodide, "headless": True, "verbose": a.verbose,
-            "screenshot": str(work / "result.png")}
+    engine = UMDIR / embed_assets.ENGINE
+    if not info.get("engine_sha"):
+        print("no engine: build it with tools/build_engine.py")
+        return 2
+    mock = MockWled(a.n, page_gz)
+    print(f"page {info['gz_bytes']} bytes gzipped, engine {engine.stat().st_size} bytes gzipped; mock WLED on port {mock.port}")
+    args = {"url": f"http://127.0.0.1:{mock.port}/vol", "video": str(video), "engine": str(engine), "timeoutS": a.timeout,
+            "headless": True, "verbose": a.verbose, "fast": a.fast, "screenshot": str(work / "result.png")}
     env = dict(os.environ)
     node_path = subprocess.run(["npm", "root", "-g"], capture_output=True, text=True).stdout.strip()
     env["NODE_PATH"] = os.pathsep.join(p for p in [env.get("NODE_PATH", ""), node_path, "/opt/node-tools/node_modules"] if p)
@@ -190,9 +206,14 @@ def run(a) -> int:
     fails = []
     if r.get("error"):
         fails.append(f"page error: {r['error']}")
-    ext = [u for u in r.get("external", []) if not (a.no_kernels and u == info["base_url"] + "treelights_native.wasm")]
+    ext = r.get("external", [])
     if ext:
-        fails.append(f"unexpected external requests: {ext[:5]}")
+        fails.append(f"external requests (the page must work offline): {ext[:5]}")
+    print("install:", r.get("install"), "| card shown before:", r.get("cardBefore"), "after:", r.get("cardAfter"))
+    if not r.get("cardBefore") or r.get("cardAfter"):
+        fails.append("the install card wasn't shown for the missing engine, or stayed after installing")
+    if mock.installs != [engine.stat().st_size] or mock.install_attempts != 2:
+        fails.append(f"engine installs {mock.installs} in {mock.install_attempts} attempts (expected a retry after 507)")
     T = r.get("T") or {}
     print("engine:", r.get("engine"), "|", (r.get("pwarn") or "").strip())
     print("frames:", r.get("frames"))
@@ -202,10 +223,6 @@ def run(a) -> int:
               f"identify+solve {T.get('solve_s', 0):.1f} s, total {(T.get('done', 0) - T.get('start', 0)) / 1000:.1f} s")
     if [c.get("on") for c in mock.scan_calls] != [True, False]:
         fails.append(f"pattern calls {mock.scan_calls}")
-    if a.no_kernels and "Python only" not in (r.get("engine") or ""):
-        fails.append("the page didn't report the missing kernels")
-    if not any(q == "GET /vol/py.zip" for q in mock.requests):
-        fails.append("the page didn't try /vol/py.zip")
     if len(mock.maps) != 1:
         fails.append(f"{len(mock.maps)} maps saved")
     else:
@@ -237,14 +254,14 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=str(Path(__file__).resolve().parent.parent / "phone"),
                     help="folder with the treelights package (default: usermods/volumetric/phone)")
-    ap.add_argument("--pyodide", default=None, help="local Pyodide 314.0.8 'full' folder (else the CDN)")
     ap.add_argument("--work", default=str(Path(os.environ.get("TMPDIR", "/tmp")) / "vol-e2e"))
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--duration", type=float, default=45.0)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--timeout", type=float, default=1500)
-    ap.add_argument("--no-kernels", action="store_true", help="the device has no kernels (and the CDN is unreachable): "
-                    "the page must fall back to plain Python and say so")
+    ap.add_argument("--fast", action="store_true", help="tick “Faster, less accurate”")
+    ap.add_argument("--width", type=int, default=960)
+    ap.add_argument("--height", type=int, default=540)
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args(argv)
     sys.path.insert(0, str(Path(a.src)))

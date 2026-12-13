@@ -33,11 +33,12 @@ constexpr uint32_t FS_MARGIN       = 96 * 1024;             // LittleFS space ke
 constexpr uint32_t PSRAM_MARGIN    = 512 * 1024;
 constexpr uint8_t  MAX_TRAMPOLINES = 32;
 constexpr size_t   MAX_JSON_BODY   = 256;
+constexpr size_t   MAX_ENGINE_BYTES = 1024 * 1024;           // upload limit for the scan engine
 
 const char NAME[]          PROGMEM = "Volumetric";
 const char P_MAP[]         PROGMEM = "/vol.map";
-const char P_PYZIP[]       PROGMEM = "/vol_py.zip";
-const char P_WASM[]        PROGMEM = "/vol_kernels.wasm";
+const char P_ENGINE[]      PROGMEM = "/vol_engine.wgz";   // the phone's scan engine (WebAssembly, gzipped)
+const char P_ENGINE_TMP[]  PROGMEM = "/vol_engine.tmp";
 const char CT_JSON[]       PROGMEM = "application/json";
 const char CT_OCTET[]      PROGMEM = "application/octet-stream";
 
@@ -171,6 +172,8 @@ class VolumetricUsermod : public Usermod {
   std::atomic<uint8_t*> pendMap{nullptr};    // validated map bytes (malloc)
   std::atomic<size_t> pendMapLen{0};
   std::atomic<bool> pendMapDelete{false};
+  std::atomic<bool> pendPurge{false};        // free the loop caches (an engine upload needs the space)
+  std::atomic<uint32_t> holdJobsUntil{0};    // no new renders before this (millis; 0: none), while the upload runs
   MapInfo pendMapInfo;                       // info of the newest pending map (for /vol/state replies)
   volatile bool pendMapValid = false;
 
@@ -186,6 +189,7 @@ class VolumetricUsermod : public Usermod {
   void loop() override;
   void handleOverlayDraw() override;
   void addToJsonInfo(JsonObject& root) override;
+  void appendConfigData(Print& s) override;
   void addToConfig(JsonObject& root) override;
   bool readFromConfig(JsonObject& root) override;
   uint16_t getId() override { return USERMOD_ID_UNSPECIFIED; }
@@ -249,6 +253,10 @@ void VolumetricUsermod::setup() {
     char fn[16]; segFileName(fn, i, true);
     if (WLED_FS.exists(fn)) WLED_FS.remove(fn);
   }
+  // files of the previous phone engine (Pyodide bundle and kernels), no longer used
+  if (WLED_FS.exists(F("/vol_py.zip"))) WLED_FS.remove(F("/vol_py.zip"));
+  if (WLED_FS.exists(F("/vol_kernels.wasm"))) WLED_FS.remove(F("/vol_kernels.wasm"));
+  WLED_FS.remove(FPSTR(P_ENGINE_TMP));
   loadMapInfo();
   registerHttp();
 }
@@ -267,6 +275,19 @@ void VolumetricUsermod::loop() {
     mapInfo = MapInfo();
   }
   applyPendingMap();
+  if (pendPurge.exchange(false)) {
+    // the scan engine is being installed and LittleFS is full: drop every cached loop (they are
+    // rendered again later) and start no new render while the page retries the upload
+    abortAllJobs();
+    for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++) {
+      if (segs[i]) dropReady(segs[i], i, true);
+      char fn[16]; segFileName(fn, i, false);
+      if (WLED_FS.exists(fn)) WLED_FS.remove(fn);
+    }
+    holdJobsUntil.store((millis() + 20000) | 1);
+  }
+  uint32_t hold = holdJobsUntil.load();
+  if (hold && (int32_t)(millis() - hold) >= 0) holdJobsUntil.store(0);
 
   if (scan.on) {
     uint32_t ms = millis() - scan.t0;
@@ -435,6 +456,14 @@ void VolumetricUsermod::applyPendingMap() {
 // ---------------------------------------------------------------------------------------------
 // HTTP API
 // ---------------------------------------------------------------------------------------------
+static size_t engineBytes() {
+  if (!WLED_FS.exists(FPSTR(P_ENGINE))) return 0;
+  File f = WLED_FS.open(FPSTR(P_ENGINE), "r");
+  size_t n = f ? f.size() : 0;
+  if (f) f.close();
+  return n;
+}
+
 String VolumetricUsermod::stateJson() {
   bool mp = mapPresent;
   MapInfo mi = mapInfo;
@@ -448,14 +477,15 @@ String VolumetricUsermod::stateJson() {
   uint8_t lv = req < LEVEL_MIN ? LEVEL_MIN : req;
   if (lv > lmax) lv = lmax;
   uint32_t tms = scan.on ? millis() - scan.t0 : 0;
-  char b[320];
+  size_t eng = engineBytes();
+  char b[352];
   snprintf_P(b, sizeof(b),
     PSTR("{\"n\":%u,\"scan\":{\"on\":%s,\"level\":%u,\"level_max\":%u,\"t_ms\":%lu},"
          "\"map\":{\"present\":%s,\"n\":%lu,\"id\":%lu,\"measured\":%u,\"placed\":%u,\"span_cm\":%.1f},"
-         "\"fx\":%u,\"fw\":\"vol-1\"}"),
+         "\"engine\":{\"present\":%s,\"bytes\":%lu},\"fx\":%u,\"fw\":\"vol-2\"}"),
     (unsigned)strip.getLengthTotal(), on ? "true" : "false", (unsigned)lv, (unsigned)lmax, (unsigned long)tms,
     mp ? "true" : "false", (unsigned long)mi.n, (unsigned long)mi.id, (unsigned)mi.measured, (unsigned)mi.placed,
-    (double)mi.spanCm, (unsigned)fxRegistered);
+    (double)mi.spanCm, eng ? "true" : "false", (unsigned long)eng, (unsigned)fxRegistered);
   return String(b);
 }
 
@@ -549,8 +579,64 @@ void VolumetricUsermod::registerHttp() {
     collectBody(req, data, len, index, total, MAP_MAX_BYTES);
   });
 
-  server.on(F("/vol/py.zip"), HTTP_GET, [](AsyncWebServerRequest* req) { sendFsFile(req, P_PYZIP, PSTR("application/zip")); });
-  server.on(F("/vol/kernels.wasm"), HTTP_GET, [](AsyncWebServerRequest* req) { sendFsFile(req, P_WASM, PSTR("application/wasm")); });
+  // The scan engine the phone page runs (WebAssembly, ~230 KB gzipped): kept on LittleFS, stored
+  // and served gzipped. Installed once from the page (POST, the gzipped file as the body).
+  server.on(F("/vol/engine.wasm"), HTTP_GET, [](AsyncWebServerRequest* req) {
+    if (!WLED_FS.exists(FPSTR(P_ENGINE))) { req->send(404); return; }
+    AsyncWebServerResponse* r = req->beginResponse(WLED_FS, FPSTR(P_ENGINE), F("application/wasm"));
+    r->addHeader(F("Content-Encoding"), F("gzip"));
+    r->addHeader(F("Cache-Control"), F("no-cache"));
+    req->send(r);
+  });
+
+  server.on(F("/vol/engine"), HTTP_POST, [](AsyncWebServerRequest* req) {
+    // the body has been written to P_ENGINE_TMP by the body handler below
+    if (!correctPIN) { sendError(req, 401, "pin"); return; }
+    const char* err = static_cast<const char*>(req->_tempObject);   // set by the body handler on failure
+    size_t len = req->contentLength();
+    if (!err && (len < 18 || len > MAX_ENGINE_BYTES)) err = "size";
+    if (!err) {
+      File f = WLED_FS.open(FPSTR(P_ENGINE_TMP), "r");
+      uint8_t magic[2] = {0, 0};
+      if (!f) err = "write";
+      else {
+        if (f.size() != len) err = "incomplete";
+        else if (f.read(magic, 2) != 2 || magic[0] != 0x1f || magic[1] != 0x8b) err = "not gzip";
+        f.close();
+      }
+    }
+    if (!err && !WLED_FS.rename(FPSTR(P_ENGINE_TMP), FPSTR(P_ENGINE))) err = "rename";
+    if (!err) VolumetricUsermod::self->holdJobsUntil.store(0);   // renders may resume
+    if (err) {
+      WLED_FS.remove(FPSTR(P_ENGINE_TMP));
+      sendError(req, err[0] == 's' && err[1] == 'p' ? 507 : 400, err);
+      return;
+    }
+    sendState(req);
+  }, nullptr, [](AsyncWebServerRequest* req, uint8_t* data, size_t len, size_t index, size_t total) {
+    // stream the body to LittleFS; failures are reported by the request handler above
+    if (req->_tempObject) return;   // already failed
+    if (index == 0) {
+      if (!correctPIN) return;
+      // _tempObject: the error, malloc'ed (the request frees it)
+      if (total > MAX_ENGINE_BYTES) { req->_tempObject = strdup("size"); return; }
+      // the old engine goes first (both wouldn't fit); if this upload fails the page asks again
+      WLED_FS.remove(FPSTR(P_ENGINE_TMP));
+      WLED_FS.remove(FPSTR(P_ENGINE));
+      size_t fsTotal = WLED_FS.totalBytes(), used = WLED_FS.usedBytes();
+      size_t freeFs = fsTotal > used ? fsTotal - used : 0;
+      if (freeFs < total + FS_MARGIN / 2) {
+        VolumetricUsermod::self->pendPurge.store(true);   // the page retries once the caches are gone
+        req->_tempObject = strdup("space");
+        return;
+      }
+      VolumetricUsermod::self->holdJobsUntil.store((millis() + 20000) | 1);   // no render fills the space meanwhile
+    }
+    if (!correctPIN) return;
+    File f = WLED_FS.open(FPSTR(P_ENGINE_TMP), index == 0 ? "w" : "a");
+    if (!f || f.write(data, len) != len) req->_tempObject = strdup("write");
+    if (f) f.close();
+  });
 
   server.on(F("/vol"), HTTP_GET, [](AsyncWebServerRequest* req) {
     const String& url = req->url();
@@ -572,16 +658,21 @@ void VolumetricUsermod::registerHttp() {
 void VolumetricUsermod::addToJsonInfo(JsonObject& root) {
   JsonObject user = root[F("u")];
   if (user.isNull()) user = root.createNestedObject(F("u"));
+  // a button that opens the scan page (WLED shows these values as HTML)
+  JsonArray btn = user.createNestedArray(F("3D scan"));
+  btn.add(F("<button class=\"btn btn-xs\" onclick=\"location.href='/vol'\">Open</button>"));
   JsonArray arr = user.createNestedArray(F("3D map"));
   if (mapPresent) {
     char b[48];
     snprintf_P(b, sizeof(b), PSTR("%u LEDs, %u placed"), (unsigned)mapInfo.n, (unsigned)mapInfo.placed);
     arr.add(b);
   } else arr.add(F("none (synthetic cone)"));
-  if (scan.on) {
-    JsonArray s = user.createNestedArray(F("3D scan"));
-    s.add(F("pattern running"));
-  }
+  if (scan.on) btn.add(F(" (pattern running)"));
+}
+
+void VolumetricUsermod::appendConfigData(Print& s) {
+  // a button to the scan page above the usermod's settings
+  s.print(F("addInfo('Volumetric:level',0,'','<button type=\"button\" onclick=\"location.href=\\'/vol\\'\">Open 3D scan</button><br>');"));
 }
 
 void VolumetricUsermod::addToConfig(JsonObject& root) {
@@ -975,7 +1066,9 @@ void VolumetricUsermod::mode(uint8_t k) {
     }
     if (SEGENV.call == 0) st->wantSince = now - DEBOUNCE_MS;   // freshly selected: no debounce
     const bool have = st->ready && st->hdr.key == key;
-    if (!have && !st->job && now - st->wantSince >= DEBOUNCE_MS && !(st->failed && st->failedKey == key && now - st->failedAt < 10000)) {
+    const uint32_t hold = holdJobsUntil.load();
+    const bool held = hold && (int32_t)(now - hold) < 0;
+    if (!have && !st->job && !held && now - st->wantSince >= DEBOUNCE_MS && !(st->failed && st->failedKey == key && now - st->failedAt < 10000)) {
       bool found = false;
       if (!usePsram() && !st->fileChecked) { st->fileChecked = true; found = tryFileCache(st, idx, key); }
       if (!found) {
