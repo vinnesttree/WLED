@@ -110,6 +110,10 @@ back, interpolating between frames at WLED's frame rate:
   same settings plays the stored loop at once, also after a reboot. The random palette is keyed by its
   id only (the loop keeps the palette it was rendered with).
 
+**Peek**: with a map, WLED's Peek button shows the tree in 3D (the map's LEDs, slowly turning; drag
+to turn it) while a 3D effect is selected, and the strip as usual otherwise. The usermod reports
+`"vol": {"peek": "/vol/peek", "fx": [ids of the 3D effects]}` in `/json/info` for this.
+
 Without a map the effects run on a synthetic cone (LEDs wound bottom to top in 12 turns) so they show
 something; with a map, LEDs without a position stay black.
 
@@ -148,6 +152,7 @@ The Info page shows the map status ("3D map").
 | Method, path | |
 |---|---|
 | `GET /vol` | phone page |
+| `GET /vol/peek` | 3D Peek: the map's LEDs in 3D, coloured live from WLED's liveview WebSocket |
 | `GET /vol/state` | `{"n", "scan": {"on", "level", "level_max", "t_ms"}, "map": {"present", "n", "id", "measured", "placed", "span_cm"}, "engine": {"present", "bytes"}, "https": {"on", "port", "error"}, "fx", "fw": "vol-3"}` |
 | `POST /vol/https` | `{"on": true}` / `{"on": false}`: start or stop the HTTPS server (port 443) → state |
 | `POST /vol/scan` | `{"on": true, "level": 48}` / `{"on": false}` → state (409 during realtime) |

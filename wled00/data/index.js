@@ -1,6 +1,6 @@
 //page js
 var loc = false, locip, locproto = "http:";
-var isOn = false, nlA = false, isLv = false, isInfo = false, isNodes = false, syncSend = false/*, syncTglRecv = true*/;
+var isOn = false, nlA = false, isLv = false, lv3D = false, isInfo = false, isNodes = false, syncSend = false/*, syncTglRecv = true*/;
 var hasWhite = false, hasRGB = false, hasCCT = false, has2D = false;
 var nlDur = 60, nlTar = 0;
 var nlMode = false;
@@ -1605,6 +1605,7 @@ function readState(s,command=false)
 	selectedFx = i.fx;
 	redrawPalPrev(); // if any color changed (random palette did at least)
 	updateUI();
+	if (isLv && lv3D != isLv3D()) { toggleLiveview(); toggleLiveview(); } // switch Peek between strip and 3D view
 	return true;
 }
 
@@ -1855,22 +1856,30 @@ function toggleSync()
 	requestJson(obj);
 }
 
+// volumetric usermod: Peek shows the 3D LED map while one of its effects is selected
+function isLv3D()
+{
+	let v = lastinfo.vol;
+	return !!(v && v.fx && v.fx.includes(selectedFx));
+}
+
 function toggleLiveview()
 {
-	if (isInfo && isM) toggleInfo();
-	if (isNodes && isM) toggleNodes();
+	if (!isLv) lv3D = isLv3D();
+	if (isInfo && (isM || lv3D)) toggleInfo();
+	if (isNodes && (isM || lv3D)) toggleNodes();
 	isLv = !isLv;
 	let wsOn = ws && ws.readyState === WebSocket.OPEN;
 
 	var lvID = "liveview";
-	if (isM && wsOn) {
+	if ((isM && wsOn) || lv3D) {
 		lvID += "2D";
 		if (isLv) gId('klv2D').innerHTML = `<iframe id="${lvID}" src="about:blank"></iframe>`;
 		gId('mlv2D').style.transform = (isLv) ? "translateY(0px)":"translateY(100%)";
 	}
 
 	gId(lvID).style.display = (isLv) ? "block":"none";
-	gId(lvID).src = (isLv) ? getURL("/" + lvID + ((wsOn) ? "?ws":"")):"about:blank";
+	gId(lvID).src = (isLv) ? getURL(lv3D ? lastinfo.vol.peek : "/" + lvID + ((wsOn) ? "?ws":"")):"about:blank";
 	gId('buttonSr').classList.toggle("active");
 	if (!isLv && wsOn) ws.send('{"lv":false}');
 	size();
@@ -1879,7 +1888,7 @@ function toggleLiveview()
 function toggleInfo()
 {
 	if (isNodes) toggleNodes();
-	if (isLv && isM) toggleLiveview();
+	if (isLv && (isM || lv3D)) toggleLiveview();
 	isInfo = !isInfo;
 	if (isInfo) requestJson();
 	gId('info').style.transform = (isInfo) ? "translateY(0px)":"translateY(100%)";
@@ -1889,7 +1898,7 @@ function toggleInfo()
 function toggleNodes()
 {
 	if (isInfo) toggleInfo();
-	if (isLv && isM) toggleLiveview();
+	if (isLv && (isM || lv3D)) toggleLiveview();
 	isNodes = !isNodes;
 	if (isNodes) loadNodes();
 	gId('nodes').style.transform = (isNodes) ? "translateY(0px)":"translateY(100%)";
