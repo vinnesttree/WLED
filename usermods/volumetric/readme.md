@@ -60,6 +60,15 @@ shows a minimal fallback page.
    (`/vol.map` on LittleFS).
 6. Pick a "3D …" effect in WLED's normal UI.
 
+**Saved map** (card at the bottom of the page): **View saved map** shows the map WLED stores (`GET /vol/map`,
+decoded in the page) in the 3D viewer, with its counts by status and height. **Upload map.json** takes a
+TreeLights `map.json` (it must have as many LEDs as this WLED), previews it and **Save to WLED** stores it
+(the page encodes it to `VMAP` exactly as the engine does; `tools/test_vmap_js.cjs` checks it byte for byte
+against `wled_volumetric.encode_map`). A map that stands on its head or leans can be straightened there
+(**Flip upside down**, **Tilt** 5° about the screen's axes, about the LEDs' centroid) and saved again; a fresh
+scan gets there with **Turn it upright…**. A saved map has no `map.json` on WLED, so turning it starts from the
+stored, quantised positions, with the surface profile taken from each LED's stored surface radius.
+
 **Or use a recorded video** (also on the plain-HTTP page, no camera access needed): start the
 pattern, record the walk with the camera app (1080p, 30 fps), stop the pattern and choose the video.
 

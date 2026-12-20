@@ -31,7 +31,7 @@ ol,ul{margin:6px 0;padding-left:20px}
 .ok{background:#173d1f;color:#bfb}
 .k{display:grid;grid-template-columns:auto auto;gap:2px 14px;font-size:14px}
 .k b{text-align:right}
-canvas#pv{width:100%;aspect-ratio:1;background:#000;border-radius:8px;touch-action:none}
+canvas.pv{width:100%;aspect-ratio:1;background:#000;border-radius:8px;touch-action:none}
 video{width:100%;max-height:30vh;border-radius:8px;background:#000}
 .chip{font-size:12px;background:var(--c4);border-radius:10px;padding:2px 8px}
 button.big,.btn.big{padding:13px 22px;font-size:17px}
@@ -131,10 +131,25 @@ at <b>1080p, 30&nbsp;fps</b> (not 4K, no HDR or night mode). Then stop the patte
 <h2>Result</h2>
 <div class="k" id="rk"></div>
 <div id="rwarn" class="msg warn h"></div>
-<canvas id="pv" width="600" height="600"></canvas>
+<canvas id="pv" class="pv" width="600" height="600"></canvas>
 <div class="sub">Drag to turn. Green: measured, cyan: seen once, orange: estimated.</div>
-<div class="row"><button class="p" id="bsave">Save to WLED</button><button id="bdl">Download map.json</button></div>
+<div class="row"><button class="p" id="bsave">Save to WLED</button><button id="bdl">Download map.json</button><button id="bedit">Turn it upright…</button></div>
 <div id="rmsg" class="msg h"></div>
+</div>
+
+<div class="card" id="c5">
+<h2>Saved map</h2>
+<div class="sub" id="mst">No map saved on WLED yet.</div>
+<div class="row"><button id="bview" class="h">View saved map</button><label class="btn">Upload map.json<input type="file" id="fmap" accept=".json,application/json"></label></div>
+<div id="mv" class="h">
+<div class="sub" id="msrc"></div>
+<div class="k" id="mk"></div>
+<canvas id="pv2" class="pv" width="600" height="600"></canvas>
+<div class="sub">Drag to turn. If the tree stands on its head or leans, straighten it (5° a tap, as seen on the screen):</div>
+<div class="row"><button id="bflip">Flip upside down</button><button data-r="1,5">Tilt ◀</button><button data-r="1,-5">Tilt ▶</button><button data-r="0,5">Tilt back</button><button data-r="0,-5">Tilt toward me</button></div>
+<div class="row"><button class="p" id="bmsave">Save to WLED</button></div>
+<div id="mmsg" class="msg h"></div>
+</div>
 </div>
 </main>
 
@@ -228,6 +243,7 @@ function showState(s) {
   $("lvcap").textContent = sc.level_max && sc.level_max < 255 ? "(max " + sc.level_max + " with the power limit)" : "";
   var lv = $("lvl");
   if (sc.level_max) lv.max = Math.max(6, sc.level_max);
+  mvState(s);
 }
 async function refresh() {
   try {
@@ -788,12 +804,13 @@ function onDone(m) {
   window.__vol.phase = "done"; window.__vol.summary = s;
   draw();
 }
-function draw() {
-  var cv = $("pv"), x = cv.getContext("2d"), W = cv.width, H = cv.height;
+function draw(V) {
+  V = V || PV;
+  var cv = V.cv || $("pv"), x = cv.getContext("2d"), W = cv.width, H = cv.height;
   x.fillStyle = "#000"; x.fillRect(0, 0, W, H);
-  var cy = Math.cos(PV.ay), sy = Math.sin(PV.ay), cx = Math.cos(PV.ax), sx = Math.sin(PV.ax);
+  var cy = Math.cos(V.ay), sy = Math.sin(V.ay), cx = Math.cos(V.ax), sx = Math.sin(V.ax);
   var col = {measured: "#3c5", single_view: "#4cf", estimated: "#f93", manual: "#fff"};
-  var q = PV.pts.map(function (p) {
+  var q = V.pts.map(function (p) {
     var X = p[0] * cy + p[2] * sy, Z = -p[0] * sy + p[2] * cy, Y = p[1] * cx - Z * sx, D = p[1] * sx + Z * cx;
     return [X, Y, D, p[3]];
   }).sort(function (a, b) { return b[2] - a[2]; });
@@ -803,28 +820,31 @@ function draw() {
     x.beginPath(); x.arc(W / 2 + p[0] * f, H / 2 - p[1] * f, Math.max(2, 5 - p[2] * 2), 0, 7); x.fill();
   });
 }
-(function () {
-  var cv = $("pv");
-  cv.onpointerdown = function (e) { PV.drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); };
+function pvBind(V, cv) {   // drag to turn
+  V.cv = cv;
+  cv.onpointerdown = function (e) { V.drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); };
   cv.onpointermove = function (e) {
-    if (!PV.drag) return;
-    PV.ay += (e.clientX - PV.drag[0]) * 0.01; PV.ax = Math.max(-1.4, Math.min(1.4, PV.ax + (e.clientY - PV.drag[1]) * 0.01));
-    PV.drag = [e.clientX, e.clientY]; draw();
+    if (!V.drag) return;
+    V.ay += (e.clientX - V.drag[0]) * 0.01; V.ax = Math.max(-1.4, Math.min(1.4, V.ax + (e.clientY - V.drag[1]) * 0.01));
+    V.drag = [e.clientX, e.clientY]; draw(V);
   };
-  cv.onpointerup = cv.onpointercancel = function () { PV.drag = null; };
-})();
+  cv.onpointerup = cv.onpointercancel = function () { V.drag = null; };
+}
+pvBind(PV, $("pv"));
+/* POST a VMAP to WLED; once more after a network error (a keep-alive connection that WLED just closed) */
+async function postMap(b) {
+  var o = {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: b};
+  try { return await api("/vol/map", o); }
+  catch (e) {
+    if (e.status) throw e;   // WLED answered: no retry
+    await new Promise(function (r) { setTimeout(r, 500); });
+    return await api("/vol/map", o);
+  }
+}
 $("bsave").onclick = async function () {
   var r = $("rmsg");
   try {
-    var s;
-    try { s = await api("/vol/map", {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: vmap}); }
-    catch (e) {
-      if (e.status) throw e;   // WLED answered: no retry
-      // a network error (a keep-alive connection that WLED just closed): once more
-      await new Promise(function (r) { setTimeout(r, 500); });
-      s = await api("/vol/map", {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: vmap});
-    }
-    showState(s); r.className = "msg ok"; r.textContent = "Saved to WLED. Pick a “3D …” effect in WLED to use it.";
+    showState(await postMap(vmap)); r.className = "msg ok"; r.textContent = "Saved to WLED. Pick a “3D …” effect in WLED to use it.";
     window.__vol.saved = true; refresh();
   } catch (e) { r.className = "msg err"; r.textContent = "Saving failed: " + e.message; }
 };
@@ -834,6 +854,174 @@ $("bdl").onclick = function () {
   a.download = "map.json"; document.body.appendChild(a); a.click(); a.remove();
 };
 $("frec").onchange = $("fpick").onchange = function () { onFile(this.files[0]); this.value = ""; };
+
+/* ---- the saved map: view it, upload a map.json, turn it upright ---- */
+//<vmap> VMAP v1, as the engine's encode_vmap and wled_volumetric.py encode_map (tools/test_vmap_js.cjs checks it byte for byte)
+var VM = (function () {
+  var T = [], NAMES = ["unknown", "measured", "single_view", "estimated", "manual"], CODES = {measured: 1, single_view: 2, estimated: 3, manual: 4};
+  for (var c, k = 0; k < 256; k++) { c = k; for (var j = 0; j < 8; j++) c = c & 1 ? 0xEDB88320 ^ c >>> 1 : c >>> 1; T[k] = c >>> 0; }
+  function crc(b) { var c = -1; for (var i = 0; i < b.length; i++) c = T[(c ^ b[i]) & 255] ^ c >>> 8; return (c ^ -1) >>> 0; }
+  function rhe(v) { var f = Math.floor(v), d = v - f; return d > 0.5 || d === 0.5 && f % 2 ? f + 1 : f; }   // round half to even
+  function q(v) { return Math.min(32767, Math.max(-32768, rhe(v * 8192))); }
+  function interp(x, xp, fp) {   // np.interp
+    var n = xp.length, j = 0;
+    if (x <= xp[0]) return fp[0];
+    if (x >= xp[n - 1]) return fp[n - 1];
+    while (xp[j + 1] <= x) j++;
+    var s = (fp[j + 1] - fp[j]) / (xp[j + 1] - xp[j]), r = s * (x - xp[j]) + fp[j];
+    if (r !== r) { r = s * (x - xp[j + 1]) + fp[j + 1]; if (r !== r && fp[j] === fp[j + 1]) r = fp[j]; }
+    return r;
+  }
+  // map.json {leds: [{i, p: [x, y, z] | null, status}], surface: {h, r}, units, tree_height} -> VMAP bytes
+  function enc(m) {
+    var L = m.leds, n = L.length, has = [], P = [], S = [], seen = [], i, lo = Infinity, hi = -Infinity, cnt = 0, mx = -Infinity, sum = 0;
+    if (!n || n > 65535) throw new Error("bad LED count " + n);
+    for (i = 0; i < n; i++) { has[i] = false; P[i] = [0, 0, 0]; }
+    L.forEach(function (l) {
+      var k = l.i, p = l.p;
+      if (k !== (k | 0) || k < 0 || k >= n || seen[k]) throw new Error("bad or repeated LED index " + k);
+      seen[k] = 1; S[k] = l.status;
+      if (p && p.length) {
+        if (p.length !== 3 || !p.every(isFinite)) throw new Error("bad position of LED " + k);
+        P[k] = p.map(Number); has[k] = true;
+      }
+    });
+    for (i = 0; i < n; i++) if (has[i]) { lo = Math.min(lo, P[i][1]); hi = Math.max(hi, P[i][1]); cnt++; }
+    if (!cnt) { lo = 0; hi = 1; }
+    var span = Math.max(hi - lo, 1e-9), sf = m.surface || {}, sh = sf.h || [], sr = sf.r || [];
+    for (i = 0; i < n; i++) if (has[i]) { mx = Math.max(mx, Math.hypot(P[i][0], P[i][2]) / span); sum += (P[i][1] - lo) / span; }
+    var b = new Uint8Array(32 + 12 * n), d = new DataView(b.buffer), placed = 0;
+    for (i = 0; i < n; i++) {
+      var s = has[i] ? CODES[S[i]] | 0 : 0, o = 32 + 12 * i, p = P[i];
+      if (!s) continue;
+      placed++;
+      var rs = sh.length ? interp(p[1], sh, sr) : Math.max(Math.hypot(p[0], p[2]), 1e-9), u = Math.atan2(-p[2], p[0]) / (2 * Math.PI) % 1;
+      if (u < 0) u += 1;
+      d.setInt16(o, q(p[0] / span), true); d.setInt16(o + 2, q((p[1] - lo) / span), true); d.setInt16(o + 4, q(p[2] / span), true);
+      d.setInt16(o + 6, q(rs / span), true); d.setUint16(o + 8, rhe(u * 65536) % 65536, true); b[o + 10] = s;
+    }
+    b.set([86, 77, 65, 80, 1, 0, 32]);   // "VMAP", version 1, header size 32
+    d.setUint32(8, n, true);
+    d.setFloat32(12, m.units === "cm" && m.tree_height ? span : 0, true);
+    d.setFloat32(16, cnt ? Math.max(mx, 1e-3) : 0.5, true);
+    d.setFloat32(20, cnt ? sum / cnt : 0.5, true);
+    d.setUint32(24, crc(b.subarray(32)), true);
+    d.setUint16(28, placed, true);
+    return b;
+  }
+  function dec(b) {
+    var d = new DataView(b.buffer, b.byteOffset, b.byteLength), n = b.length >= 32 ? d.getUint32(8, true) : 0, i, o;
+    if (String.fromCharCode(b[0], b[1], b[2], b[3]) !== "VMAP" || d.getUint16(4, true) !== 1 || d.getUint16(6, true) !== 32) throw new Error("not a VMAP v1 map");
+    if (b.length < 32 + 12 * n) throw new Error("truncated map");
+    if (crc(b.subarray(32, 32 + 12 * n)) !== d.getUint32(24, true)) throw new Error("map CRC mismatch");
+    var v = {n: n, span_cm: d.getFloat32(12, true), rmax: d.getFloat32(16, true), center_y: d.getFloat32(20, true), id: d.getUint32(24, true),
+      placed: d.getUint16(28, true), x: [], y: [], z: [], rs: [], u: [], st: []};
+    for (i = 0; i < n; i++) {
+      o = 32 + 12 * i;
+      v.x.push(d.getInt16(o, true) / 8192); v.y.push(d.getInt16(o + 2, true) / 8192); v.z.push(d.getInt16(o + 4, true) / 8192);
+      v.rs.push(d.getInt16(o + 6, true) / 8192); v.u.push(d.getUint16(o + 8, true) / 65536); v.st.push(b[o + 10]);
+    }
+    return v;
+  }
+  // A decoded VMAP back to a map.json-like dict (for turning a saved map). Approximations: positions are
+  // the stored (quantised, normalised) ones, scaled back to cm when the map knows its height; the
+  // surface profile is each placed LED's stored surface radius at its height (sorted, one per height).
+  function toJson(v) {
+    var s = v.span_cm || 1, leds = [], H = [], sh = [], sr = [];
+    for (var i = 0; i < v.n; i++) {
+      var ok = v.st[i] > 0;
+      leds.push({i: i, p: ok ? [v.x[i] * s, v.y[i] * s, v.z[i] * s] : null, status: NAMES[v.st[i]] || "unknown"});
+      if (ok) H.push([v.y[i] * s, v.rs[i] * s]);
+    }
+    H.sort(function (a, b) { return a[0] - b[0]; }).forEach(function (h) { if (!sh.length || h[0] > sh[sh.length - 1]) { sh.push(h[0]); sr.push(h[1]); } });
+    return {leds: leds, surface: {h: sh, r: sr}, units: v.span_cm ? "cm" : "normalised", tree_height: v.span_cm || null};
+  }
+  return {enc: enc, dec: dec, toJson: toJson, NAMES: NAMES};
+})();
+//</vmap>
+var PV2 = {pts: [], ay: 0.6, ax: 0.25, drag: null};
+var MV = {mj: null, b: null, src: "", dirty: false};   // the map in the viewer: map.json (if known) and its VMAP
+pvBind(PV2, $("pv2"));
+function mvState(s) {
+  var m = s.map || {};
+  $("mst").textContent = m.present ? "WLED has a saved map: " + m.n + " LEDs, " + m.placed + " placed" + (m.span_cm ? ", " + Math.round(m.span_cm) + " cm tall" : "") + "." : "No map saved on WLED yet.";
+  show($("bview"), !!m.present);
+}
+function mvMsg(cls, t) { var r = $("mmsg"); r.className = "msg " + cls; r.textContent = t; show(r, !!t); }
+function mvShow(b, mj, src) {
+  var v = VM.dec(b), c = [0, 0, 0, 0, 0], pts = [];
+  MV.b = b; MV.mj = mj; MV.src = src || MV.src;
+  for (var i = 0; i < v.n; i++) { c[v.st[i]]++; if (v.st[i]) pts.push([v.x[i], v.y[i] - 0.5, v.z[i], VM.NAMES[v.st[i]]]); }
+  var rows = [["LEDs", v.n], ["Placed", v.placed], ["Measured", c[1]], ["Seen once", c[2]], ["Estimated", c[3]]];
+  if (c[4]) rows.push(["Manual", c[4]]);
+  rows.push(["Not placed", c[0]]);
+  if (v.span_cm) rows.push(["Height of the LEDs", v.span_cm.toFixed(1) + " cm"]);
+  kv($("mk"), rows);
+  $("msrc").textContent = MV.src + (MV.dirty ? " (not saved yet)" : "");
+  $("bmsave").disabled = !MV.dirty;
+  PV2.pts = pts; show($("mv"), true); draw(PV2);
+  window.__vol.mv = {src: MV.src, n: v.n, placed: v.placed, counts: c, dirty: MV.dirty};
+}
+function mvLoad(mj, src) {   // a map.json dict
+  if (!mj || !Array.isArray(mj.leds)) throw new Error("this isn't a TreeLights map.json (no \"leds\" list)");
+  if (st && st.n && mj.leds.length !== st.n) throw new Error("this map is for " + mj.leds.length + " LEDs, but this WLED has " + st.n + " LEDs");
+  MV.dirty = src !== "The saved map";
+  mvShow(VM.enc(mj), mj, src);
+  mvMsg("", "");
+  $("c5").scrollIntoView({behavior: "smooth"});
+}
+$("bview").onclick = async function () {
+  try {
+    var r = await fetch("/vol/map", {cache: "no-cache"});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    MV.dirty = false;
+    mvShow(new Uint8Array(await r.arrayBuffer()), null, "The saved map");
+    mvMsg("", "");
+  } catch (e) { show($("mv"), true); mvMsg("err", "Couldn't load the saved map: " + e.message); }
+};
+$("fmap").onchange = async function () {
+  var f = this.files[0]; this.value = "";
+  if (!f) return;
+  try { mvLoad(JSON.parse(await f.text()), "From " + f.name); } catch (e) { show($("mv"), true); mvMsg("err", "Can't use " + f.name + ": " + e.message); }
+};
+$("bedit").onclick = function () { try { mvLoad(JSON.parse(mapJson), "The new scan"); } catch (e) { mvMsg("err", e.message); } };
+// Turn the map by a radians about a horizontal axis through the placed LEDs' centroid: k 0 the screen's
+// left-right axis, 1 the viewing direction. The surface profile follows the axis' height (h' = c + (h - c) cos a).
+function mvTurn(k, a) {
+  if (!MV.mj) MV.mj = VM.toJson(VM.dec(MV.b));
+  var mj = MV.mj, c = [0, 0, 0], n = 0, cy = Math.cos(PV2.ay), sy = Math.sin(PV2.ay);
+  var K = k ? [-sy, 0, cy] : [cy, 0, sy], cs = Math.cos(a), sn = Math.sin(a);
+  mj.leds.forEach(function (l) { if (l.p && l.p.length) { n++; for (var j = 0; j < 3; j++) c[j] += l.p[j]; } });
+  if (!n) return;
+  c = c.map(function (v) { return v / n; });
+  mj.leds.forEach(function (l) {
+    if (!(l.p && l.p.length)) return;
+    var v = [l.p[0] - c[0], l.p[1] - c[1], l.p[2] - c[2]], kd = K[0] * v[0] + K[2] * v[2],
+      x = [K[1] * v[2] - K[2] * v[1], K[2] * v[0] - K[0] * v[2], K[0] * v[1] - K[1] * v[0]];
+    l.p = [0, 1, 2].map(function (j) { return c[j] + v[j] * cs + x[j] * sn + K[j] * kd * (1 - cs); });
+  });
+  var sf = mj.surface;
+  if (sf && sf.h && sf.h.length) {
+    sf.h = sf.h.map(function (h) { return c[1] + (h - c[1]) * cs; });
+    if (cs < 0) { sf.h.reverse(); sf.r = sf.r.slice().reverse(); }
+  }
+  MV.dirty = true;
+  mvShow(VM.enc(mj), mj);
+}
+$("bflip").onclick = function () { mvTurn(0, Math.PI); };
+document.querySelectorAll("#mv [data-r]").forEach(function (b) {
+  b.onclick = function () { var r = this.dataset.r.split(","); mvTurn(+r[0], r[1] * Math.PI / 180); };
+});
+$("bmsave").onclick = async function () {
+  try {
+    var n = VM.dec(MV.b).n;
+    if (st && st.n && n !== st.n) throw new Error("the map is for " + n + " LEDs, but this WLED has " + st.n + " LEDs");
+    showState(await postMap(MV.b));
+    MV.dirty = false; MV.src = "The saved map"; mvShow(MV.b, MV.mj);
+    mvMsg("ok", "Saved to WLED. Pick a “3D …” effect in WLED to use it.");
+    window.__vol.mvSaved = true; refresh();
+  } catch (e) { mvMsg("err", "Saving failed: " + (e.status === 401 ? "WLED's settings are locked with a PIN: unlock them (Config) and try again" : e.message)); }
+};
 
 /* SHA-256 (crypto.subtle is missing on plain-HTTP pages) */
 async function sha256hex(d) {
