@@ -15,7 +15,7 @@ fn weight(name: &str) -> f64 {
     match name {
         "turning_axis" => 3.0,
         "gravity" => 2.0,
-        "camera_up" => 1.0,
+        "camera_up" => 3.0,
         "camera_plane" => 1.0,
         _ => 0.5, // point_cloud
     }

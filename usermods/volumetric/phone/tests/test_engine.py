@@ -167,10 +167,14 @@ def _up_error_deg(m: dict, truth: np.ndarray) -> float:
     return float(np.degrees(np.arccos(np.clip((R @ [0, 1, 0])[1], -1, 1))))
 
 
-def test_gravity_matches_python(walk):
+def test_gravity_matches_python(walk, monkeypatch):
     """With the phone's gravity readings, the engine adds the same "gravity" up candidate as
-    TreeLights' solve does with its segments' up_cam, and the map comes out the same."""
+    TreeLights' solve does with its segments' up_cam, and the map comes out the same. The engine
+    weights camera_up 3 (TreeLights: 1), so the reference is given the same weight."""
+    from treelights.reconstruction import orient
     from treelights.reconstruction.solve import SolveInput, solve
+
+    monkeypatch.setitem(orient.WEIGHTS, "camera_up", 3.0)
 
     frames = [Frame(t, bp) for t, bp, _be in walk["frames"]]
     wr = analyze(N, None, (frames, walk["w"], walk["h"]), None, None, None)

@@ -74,13 +74,13 @@ offers only the file.
 ### Which way is up
 
 The map's up direction is a vote between estimates, as in TreeLights (`reconstruction/orient.py`),
-each with a weight:
+each with a weight (TreeLights' weights, except `camera_up`):
 
 | estimate | weight | from |
 | --- | --- | --- |
 | `turning_axis` | 3 | the mean axis of the rotations between the solved camera views (more than 15° apart): walking round the tree turns the phone about the vertical |
+| `camera_up` | 3 | the mean of the cameras' picture "up" (people hold phones upright; TreeLights weights it 1) |
 | `gravity` | 2 | the phone's orientation sensor: world up in each keyframe's camera, turned into the map by that camera's solved rotation, averaged (live walk only) |
-| `camera_up` | 1 | the mean of the cameras' picture "up" (people hold phones upright) |
 | `camera_plane` | 1 | the normal of the plane the camera positions lie in, when they spread out in a plane (a walk at a steady height) |
 | `point_cloud` | 0.5 | the LEDs' longest axis (a tree is taller than wide) |
 
