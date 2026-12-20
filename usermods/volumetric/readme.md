@@ -7,7 +7,7 @@ server is needed:
 
 * the **phone** does all camera processing in its browser, with the scan engine (TreeLights' walk
   processing and solver, ported to Rust and compiled to WebAssembly), which the ESP32 stores and
-  serves: nothing is installed on the phone and no internet is needed;
+  serves: nothing is installed on the phone, and once WLED has the engine no internet is needed;
 * the **ESP32** shows the scan pattern, stores the 3D map and **pre-renders** each 3D effect as a
   seamless loop, which it then plays back.
 
@@ -28,14 +28,23 @@ The phone page is generated from `web/` into `vol_assets.h` by `tools/embed_asse
 `python3 usermods/volumetric/tools/embed_assets.py`). Without it the firmware still builds and `/vol`
 shows a minimal fallback page.
 
+The page's engine download is pinned to the last commit of `assets/WLED_volumetric_engine.wasm.gz`
+(`https://cdn.jsdelivr.net/gh/vinnesttree/WLED@<commit>/usermods/volumetric/assets/…`, and the same
+commit on `raw.githubusercontent.com`), so **commit and push the engine before building the
+firmware**. If the file differs from its last commit (or isn't in git), the script warns and the page
+offers only the file.
+
 ## Scanning with the phone
 
 1. In WLED's UI, open **Info** and press **3D scan → Open** (or go to `http://<wled-ip>/vol`; the
    usermod's settings page has the same button). Chrome on Android or Safari 16.4+.
-2. **Install the engine** (first time only): the page asks for the scan engine; press **Install
-   engine** and choose `WLED_volumetric_engine.wasm.gz` (in `assets/`, next to the firmware). WLED
-   keeps it on LittleFS (~235 KB) and the page loads it from WLED from then on. A firmware update
-   whose engine differs asks for the new file the same way.
+2. **Install the engine** (first time only): the page asks for the scan engine; press **Download the
+   engine**. The phone needs internet for this, once (mobile data, or a Wi-Fi with internet, while it
+   still reaches WLED): the page downloads this firmware's engine from jsDelivr (or GitHub if that
+   fails), checks its SHA-256 and sends it to WLED. Offline, **choose the file**
+   `WLED_volumetric_engine.wasm.gz` (in `assets/`, next to the firmware) instead. WLED keeps it on
+   LittleFS (~235 KB) and the page loads it from WLED from then on. A firmware update whose engine
+   differs asks for the new one the same way.
 3. **Open the secure scan page**: the live scan needs the phone's camera and motion sensors, which
    browsers allow only on HTTPS pages. The button asks WLED to start its HTTPS server and opens
    `https://<wled-ip>/vol`. WLED signs its certificate itself, so the browser warns once: choose
@@ -209,6 +218,7 @@ outside the test blocked:
     python3 tools/sim_walk.py /tmp/walk                    # walk.mjpeg/webm, orientation, truth
     node tools/test_live_browser.cjs /tmp/walk             # the live walk
     node tools/test_live_browser.cjs /tmp/walk --video     # engine install + a recorded video
+    node tools/test_engine_download.cjs                    # "Download the engine" (served by the test)
 
 The live test opens the plain-HTTP page, takes the secure page through the real TLS terminator
 (built for the PC with `tls/build_host.sh`), walks with Chromium's fake camera playing the simulated
