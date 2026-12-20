@@ -79,7 +79,16 @@ Each estimate gathers the estimates within 15° of it; the group with the larges
 and the map's up is their weighted mean. The map's `quality.up_axis` lists the estimates used,
 each one's angle from the result and those that disagree (then the warning "Up-direction
 estimates disagree"). A recorded video has no sensor readings, so there `gravity` is missing.
-If the up direction is still off, correct it in the map viewer.
+If the up direction is still off, turn the map upright in the **Saved map** card (below).
+
+**Saved map** (card at the bottom of the page): **View saved map** shows the map WLED stores (`GET /vol/map`,
+decoded in the page) in the 3D viewer, with its counts by status and height. **Upload map.json** takes a
+TreeLights `map.json` (it must have as many LEDs as this WLED), previews it and **Save to WLED** stores it
+(the page encodes it to `VMAP` exactly as the engine does; `tools/test_vmap_js.cjs` checks it byte for byte
+against `wled_volumetric.encode_map`). A map that stands on its head or leans can be straightened there
+(**Flip upside down**, **Tilt** 5° about the screen's axes, about the LEDs' centroid) and saved again; a fresh
+scan gets there with **Turn it upright…**. A saved map has no `map.json` on WLED, so turning it starts from the
+stored, quantised positions, with the surface profile taken from each LED's stored surface radius.
 
 **Or use a recorded video** (also on the plain-HTTP page, no camera access needed): start the
 pattern, record the walk with the camera app (1080p, 30 fps), stop the pattern and choose the video.
