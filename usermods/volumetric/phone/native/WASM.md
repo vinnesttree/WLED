@@ -48,6 +48,7 @@ const { instance } = await WebAssembly.instantiate(bytes, {
 | `vs_frame(t, ptr, w, h) -> k / -1` | find the blobs of a frame (green channel, `w*h` bytes at `ptr`) and keep them; `t` in seconds |
 | `vs_blobs(ptr, w, h) -> k` | find a frame's blobs without keeping them: `k` rows of 6 f32 (x, y, flux, peak, sharpness, saturated) at output 0 |
 | `vs_add_blobs(t, ptr, k, w, h) -> k / -1` | keep `k` rows from `vs_blobs` (of another instance) |
+| `vs_up(t, x, y, z) -> 0 / -1` | a gravity reading from the phone's orientation sensor: world up in the camera's picture coordinates (x right, y down, z forward) at `t` on the frames' clock. Each keyframe's up is the mean of the readings within 0.15 s (else the nearest within 0.5 s); with any, the solver adds TreeLights' `gravity` up candidate |
 | `vs_process(height_cm) -> 0 / -1` | build the map (`height_cm <= 0`: unknown); reports progress through `vs_progress` |
 | `vs_out_ptr(i)` / `vs_out_len(i)` | outputs: 0 the map JSON (or `vs_blobs`' rows), 1 the summary JSON, 2 the VMAP bytes for WLED, 3 the error message after -1 |
 | `vs_frames() -> n` | frames kept so far |

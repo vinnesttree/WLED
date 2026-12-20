@@ -686,6 +686,7 @@ fn np_round(x: f64, d: i32) -> f64 {
 pub fn solve(
     n: usize,
     obs: &[SegObs],
+    ups: &[Option<V3>],
     tree_height_cm: Option<f64>,
     mut progress: impl FnMut(f64, &str),
 ) -> Result<Solved, String> {
@@ -733,7 +734,12 @@ pub fn solve(
         .iter()
         .map(|p| camera_center(&p.1, &p.2))
         .collect();
-    let cand = up_candidates(&rots, &centers, &pts);
+    let pose_ups: Vec<Option<V3>> = cams
+        .poses
+        .iter()
+        .map(|p| ups.get(seg_obs[p.0]).copied().flatten())
+        .collect();
+    let cand = up_candidates(&rots, &pose_ups, &centers, &pts);
     let (up, up_rep) = up_consensus(&cand);
     let r_up = rotation_to_y(&up);
     let centers_y: Vec<V3> = centers.iter().map(|c| r_up * c).collect();

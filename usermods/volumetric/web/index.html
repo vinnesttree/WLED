@@ -164,6 +164,9 @@ self.onmessage = async function (e) {
       post({type: "ready"});
     } else if (m.cmd === "start") {
       if (E.vs_start(m.n) < 0) fail("start");
+    } else if (m.cmd === "ups") {
+      var u = new Float64Array(m.buf);
+      for (var ui = 0; ui + 3 < u.length; ui += 4) if (E.vs_up) E.vs_up(u[ui], u[ui + 1], u[ui + 2], u[ui + 3]);
     } else if (m.cmd === "blobs") {
       var size = m.w * m.h;
       if (size !== fsize) { if (fbuf) E.vs_free(fbuf, fsize); fbuf = E.vs_alloc(size); fsize = size; }
@@ -371,7 +374,7 @@ async function keepAwake(on) {
 }
 /* ---- video -> frames -> blobs (in the workers) ---- */
 var V = {};
-async function onFile(f, durHint) {
+async function onFile(f, durHint, ups) {
   if (!f || busy) return;
   busy = true; err(""); show($("pwarn"), false);
   $("c3").classList.remove("off"); $("c4").classList.add("off");
@@ -389,6 +392,7 @@ async function onFile(f, durHint) {
   T.ready = performance.now();
   $("eng").textContent = "Engine on WLED · " + POOL.length + (POOL.length > 1 ? " workers" : " worker");
   POOL[0].w.postMessage({cmd: "start", n: st.n});
+  if (ups && ups.length) { var ub = new Float64Array(ups); POOL[0].w.postMessage({cmd: "ups", buf: ub.buffer}, [ub.buffer]); }
   V = {posted: 0, done: 0, last: -1, paused: false, ended: false, cv: document.createElement("canvas"), w: 0, h: 0, dur: 0, blobs: 0, next: 0};
   v.src = URL.createObjectURL(f);
   v.muted = true; v.playbackRate = 1; v.loop = false;
@@ -480,13 +484,28 @@ function orPush(q) {
   q = [q[0] / n, q[1] / n, q[2] / n, q[3] / n];
   if (OR.q && t > OR.t) { var r = qAngle(OR.q, q) / (t - OR.t); if (isFinite(r)) OR.rate = 0.85 * OR.rate + 0.15 * r; }
   OR.q = q; OR.t = t;
+  // gravity for the map's up direction, on the recording's clock
+  if (W.state === "walking" && W.recT0) { var u = upCam(); if (u) W.ups.push(t - W.recT0, u[0], u[1], u[2]); }
+}
+function qrot(q, v) {   // v rotated by the unit quaternion q = [x, y, z, w]
+  var x = q[0], y = q[1], z = q[2], w = q[3];
+  var tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
+/* World up in the back camera's picture coordinates (x right, y down, z forward), as TreeLights'
+   camera page reports it: the sensor gives up in the device's axes (x right, y to the top, z out
+   of the screen); the picture turns with the screen. */
+function upCam() {
+  if (!OR.q) return null;
+  var g = qrot([-OR.q[0], -OR.q[1], -OR.q[2], OR.q[3]], [0, 0, 1]);
+  var so = screen.orientation, a = (so && typeof so.angle === "number" ? so.angle : +(window.orientation || 0)) * Math.PI / 180;
+  var sx = g[0] * Math.cos(a) - g[1] * Math.sin(a), sy = g[0] * Math.sin(a) + g[1] * Math.cos(a);
+  return [sx, -sy, -g[2]];
 }
 /* Heading (degrees) of the back camera's viewing direction around the vertical. */
 function heading() {
   if (!OR.q) return null;
-  var q = OR.q, x = q[0], y = q[1], z = q[2], w = q[3], v = [0, 0, -1];
-  var tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
-  var f = [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz)];
+  var f = qrot(OR.q, [0, 0, -1]);
   return Math.atan2(f[1], f[0]) * 180 / Math.PI;
 }
 async function orStart() {
@@ -555,7 +574,7 @@ function pickMime() {
 var W = {state: "idle"};
 function walkReset() {
   W = {state: "idle", visited: new Array(SECTORS).fill(false), h0: null, last: null, turned: 0, status: null, t0: 0,
-       rec: null, chunks: [], worker: null, lastSent: -1, gap: 0, timers: [], level: 0, levelChanges: 0, statusBusy: false};
+       rec: null, recT0: 0, ups: [], chunks: [], worker: null, lastSent: -1, gap: 0, timers: [], level: 0, levelChanges: 0, statusBusy: false};
 }
 walkReset();
 function setBanner(t) { $("banner").textContent = t || ""; }
@@ -604,6 +623,7 @@ function beginWalk() {
     W.rec = new MediaRecorder(CAM.stream, {mimeType: mime, videoBitsPerSecond: $("full").checked ? 16000000 : 8000000});
     W.rec.ondataavailable = function (e) { if (e.data && e.data.size) W.chunks.push(e.data); };
     W.rec.start(1000);
+    W.recT0 = phoneNow();
   } catch (e) { W.rec = null; err("This browser can't record the camera (" + e.message + ")."); stopWalk("no recorder"); return; }
   // the live feedback: one worker with its own engine
   var src = URL.createObjectURL(new Blob([$("wk").textContent], {type: "text/javascript"}));
@@ -729,7 +749,8 @@ async function stopWalk(reason) {
   }
   if (W.chunks.length) blob = new Blob(W.chunks, {type: (W.rec && W.rec.mimeType) || "video/webm"});
   if (W.worker) W.worker.terminate();
-  var found = W.status ? W.status.identified : 0, dur = phoneNow() - W.t0;
+  var found = W.status ? W.status.identified : 0, dur = phoneNow() - W.t0, ups = W.ups;
+  window.__vol.ups = ups.length / 4;
   camStop(); orStop();
   try { await document.exitFullscreen(); } catch (e) {}
   try { showState(await jpost("/vol/scan", {on: false})); } catch (e) {}
@@ -738,7 +759,7 @@ async function stopWalk(reason) {
   setCstat("Camera off");
   if (!blob) { err("No recording was made (" + reason + ")."); return; }
   window.__vol.walkFound = found;
-  onFile(blob, dur);   // the map is built from the full-rate recording
+  onFile(blob, dur, ups);   // the map is built from the full-rate recording
 }
 $("bwalk").onclick = function () { startWalk(); };
 $("bstop").onclick = function () { stopWalk("stopped"); };

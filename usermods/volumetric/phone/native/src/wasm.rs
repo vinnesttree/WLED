@@ -3,7 +3,7 @@
 //! One scan per instance (one Web Worker). The page writes each frame's green channel into
 //! memory from `vs_alloc` and calls `vs_frame`, or, with several workers, finds the blobs in
 //! helper instances (`vs_blobs`, result at `vs_out_ptr`/`vs_out_len`) and hands them to the
-//! main instance (`vs_add_blobs`). `vs_process` then builds the map; its results are read
+//! main instance (`vs_add_blobs`); `vs_up` adds the phone's gravity readings. `vs_process` then builds the map; its results are read
 //! with `vs_out_ptr(k)`/`vs_out_len(k)`: 0 map JSON, 1 summary JSON, 2 VMAP bytes, 3 the
 //! error message. Progress during `vs_process` goes to the one import, `env.vs_progress`.
 
@@ -134,6 +134,19 @@ pub unsafe extern "C" fn vs_add_blobs(t: f64, ptr: *const f32, k: u32, w: u32, h
                 -1
             }
         }
+    })
+}
+
+/// An orientation-sensor reading for the scan: world up in camera coordinates (x right,
+/// y down, z forward) at time t on the frames' clock. 0 ok, -1 no scan started.
+#[no_mangle]
+pub extern "C" fn vs_up(t: f64, x: f64, y: f64, z: f64) -> i32 {
+    ST.with(|s| match s.borrow_mut().scan.as_mut() {
+        Some(sc) => {
+            sc.add_up(t, [x, y, z]);
+            0
+        }
+        None => -1,
     })
 }
 

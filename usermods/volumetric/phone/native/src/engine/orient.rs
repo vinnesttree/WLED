@@ -47,8 +47,14 @@ fn svd_vt(rows: &[V3]) -> (M3, [f64; 3]) {
     (M3::from_fn(|i, j| vt[(i, j)]), [s[0], s[1], s[2]])
 }
 
-/// orient.up_candidates without gravity (no orientation log on the phone).
-pub fn up_candidates(rots: &[M3], centers: &[V3], points: &[V3]) -> Vec<(&'static str, V3)> {
+/// orient.up_candidates. `ups[k]`: world up in camera k's coordinates, from the phone's
+/// orientation sensor while the keyframe was taken (None without a reading).
+pub fn up_candidates(
+    rots: &[M3],
+    ups: &[Option<V3>],
+    centers: &[V3],
+    points: &[V3],
+) -> Vec<(&'static str, V3)> {
     let mut cand: Vec<(&'static str, V3)> = Vec::new();
     let mut m = V3::zeros();
     for r in rots {
@@ -70,6 +76,15 @@ pub fn up_candidates(rots: &[M3], centers: &[V3], points: &[V3]) -> Vec<(&'stati
     if axes.len() >= 2 {
         let s = axes.iter().fold(V3::zeros(), |a, v| a + v) / axes.len() as f64;
         cand.push(("turning_axis", unit(&s)));
+    }
+    let g: Vec<V3> = rots
+        .iter()
+        .zip(ups)
+        .filter_map(|(r, u)| u.map(|u| unit(&(r.transpose() * u))))
+        .collect();
+    if !g.is_empty() {
+        let s = g.iter().fold(V3::zeros(), |a, v| a + v) / g.len() as f64;
+        cand.push(("gravity", unit(&s)));
     }
     if centers.len() >= 3 {
         let mean = centers.iter().fold(V3::zeros(), |a, c| a + c) / centers.len() as f64;

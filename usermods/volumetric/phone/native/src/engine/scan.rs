@@ -2,6 +2,7 @@
 //! (wled_volumetric.py: PhoneScan).
 
 use super::blobs::{detect_blobs, Scratch, NCOL};
+use super::geom::V3;
 use super::json::J;
 use super::solve::solve;
 use super::walk::analyze;
@@ -14,7 +15,14 @@ pub struct Scan {
     width: usize,
     height: usize,
     scratch: Scratch,
+    /// (time, world up in camera coordinates) from the phone's orientation sensor
+    ups: Vec<(f64, V3)>,
 }
+
+/// Readings within this time of a keyframe are averaged into its up direction.
+const UP_WINDOW_S: f64 = 0.15;
+/// Without one that close, the nearest reading within this time is used.
+const UP_NEAREST_S: f64 = 0.5;
 
 pub struct Result_ {
     pub map_json: String,
@@ -33,6 +41,7 @@ impl Scan {
             width: 0,
             height: 0,
             scratch: Scratch::default(),
+            ups: Vec::new(),
         })
     }
 
@@ -70,6 +79,36 @@ impl Scan {
             .push((t, blobs[..blobs.len() / NCOL * NCOL].to_vec()));
         self.scratch = Scratch::default(); // not needed in this worker
         Ok(blobs.len() / NCOL)
+    }
+
+    /// Keeps an orientation-sensor reading: world up in the camera's coordinates (x right,
+    /// y down, z forward, as the frames show them), at time t on the frames' clock.
+    pub fn add_up(&mut self, t: f64, up: [f64; 3]) {
+        let v = V3::new(up[0], up[1], up[2]);
+        let n = v.norm();
+        if t.is_finite() && n.is_finite() && n > 1e-6 {
+            self.ups.push((t, v / n));
+        }
+    }
+
+    /// World up in the camera at time t: the mean of the readings within UP_WINDOW_S, else
+    /// the nearest within UP_NEAREST_S.
+    pub fn up_at(&self, t: f64) -> Option<V3> {
+        let near: Vec<V3> = self
+            .ups
+            .iter()
+            .filter(|(tu, _)| (tu - t).abs() <= UP_WINDOW_S)
+            .map(|x| x.1)
+            .collect();
+        if !near.is_empty() {
+            let s = near.iter().fold(V3::zeros(), |a, v| a + v);
+            return (s.norm() > 1e-9).then(|| s / s.norm());
+        }
+        self.ups
+            .iter()
+            .filter(|(tu, _)| (tu - t).abs() <= UP_NEAREST_S)
+            .min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()))
+            .map(|x| x.1)
     }
 
     pub fn frames(&self) -> usize {
@@ -110,9 +149,11 @@ impl Scan {
             return Err(format!("No LEDs were identified in the walk. {why}"));
         }
         progress("solve", 0.0, "Building the 3D map");
+        let ups: Vec<Option<V3>> = w.obs.iter().map(|o| self.up_at(o.t)).collect();
         let s = solve(
             self.n,
             &w.obs,
+            &ups,
             tree_height_cm.filter(|&h| h > 0.0),
             |f, d| progress("solve", f, d),
         )?;

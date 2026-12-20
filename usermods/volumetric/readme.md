@@ -54,11 +54,32 @@ shows a minimal fallback page.
      most LEDs saturate or they are very faint (WLED applies it from the next cycle).
 
    The live feedback runs the engine in a Web Worker on ~8 frames/s (TreeLights' `live_status`:
-   the last 30 s decoded every 2.5 s). The phone records the camera at full rate meanwhile.
+   the last 30 s decoded every 2.5 s). The phone records the camera at full rate meanwhile, and
+   the direction of gravity from the orientation sensor (for the map's up direction, see
+   [Which way is up](#which-way-is-up)).
 5. **Stop** when you're back at the start. The page then processes the recording (blobs in up to four
    Web Workers, then the walk and the solver) and shows the result. **Save to WLED** stores the map
    (`/vol.map` on LittleFS).
 6. Pick a "3D …" effect in WLED's normal UI.
+
+### Which way is up
+
+The map's up direction is a vote between estimates, as in TreeLights (`reconstruction/orient.py`),
+each with a weight:
+
+| estimate | weight | from |
+| --- | --- | --- |
+| `turning_axis` | 3 | the mean axis of the rotations between the solved camera views (more than 15° apart): walking round the tree turns the phone about the vertical |
+| `gravity` | 2 | the phone's orientation sensor: world up in each keyframe's camera, turned into the map by that camera's solved rotation, averaged (live walk only) |
+| `camera_up` | 1 | the mean of the cameras' picture "up" (people hold phones upright) |
+| `camera_plane` | 1 | the normal of the plane the camera positions lie in, when they spread out in a plane (a walk at a steady height) |
+| `point_cloud` | 0.5 | the LEDs' longest axis (a tree is taller than wide) |
+
+Each estimate gathers the estimates within 15° of it; the group with the largest total weight wins
+and the map's up is their weighted mean. The map's `quality.up_axis` lists the estimates used,
+each one's angle from the result and those that disagree (then the warning "Up-direction
+estimates disagree"). A recorded video has no sensor readings, so there `gravity` is missing.
+If the up direction is still off, correct it in the map viewer.
 
 **Or use a recorded video** (also on the plain-HTTP page, no camera access needed): start the
 pattern, record the walk with the camera app (1080p, 30 fps), stop the pattern and choose the video.

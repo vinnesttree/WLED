@@ -57,7 +57,11 @@ def walk(tmp_path_factory):
         frames.append((t, detect_blobs(g), tn.engine_detect_blobs(g)))
         if i in (150, 600):
             greens.append(g)
-    return {"tree": tree, "frames": frames, "greens": greens, "w": cap.width, "h": cap.height}
+    # the phone's gravity reading: world up in camera coordinates, on the video's clock
+    rng = np.random.default_rng(5)
+    ups = np.array([[t - cfg.rec_delay_s, *(R @ np.array([0.0, 1.0, 0.0]) + rng.normal(0, 0.01, 3))]
+                    for t, R, _tt in cap.poses if t >= cfg.rec_delay_s])
+    return {"tree": tree, "frames": frames, "greens": greens, "w": cap.width, "h": cap.height, "ups": ups}
 
 
 def _packed(frames, which):
@@ -138,6 +142,56 @@ def test_scan_as_good_as_python(walk):
     assert decode_map(vmap)["span_cm"] == pytest.approx(span, rel=0.01)
     s = json.loads(sj)
     assert s["n"] == N and s["counts"]["measured"] == eng[0] and s["placed"] == N - s["counts"]["unknown"]
+
+
+def _up_at(ups: np.ndarray, t: float):
+    """scan.rs: Scan::up_at."""
+    v = ups[:, 1:] / np.linalg.norm(ups[:, 1:], axis=1)[:, None]
+    near = np.abs(ups[:, 0] - t) <= 0.15
+    if near.any():
+        s = v[near].sum(0)
+        return (s / np.linalg.norm(s)).tolist()
+    k = int(np.argmin(np.abs(ups[:, 0] - t)))
+    return v[k].tolist() if abs(ups[k, 0] - t) <= 0.5 else None
+
+
+def _up_error_deg(m: dict, truth: np.ndarray) -> float:
+    """Angle between the map's up and the true up (the map aligned to the truth by rotation)."""
+    P = np.array([l["p"] if l["p"] else [np.nan] * 3 for l in m["leds"]], float)
+    ok = np.array([l["status"] == "measured" and bool(l["p"]) for l in m["leds"]])
+    A, B = P[ok] - P[ok].mean(0), truth[ok] - truth[ok].mean(0)
+    U, _S, Vt = np.linalg.svd(A.T @ B)
+    D = np.eye(3)
+    D[2, 2] = np.sign(np.linalg.det(U @ Vt))
+    R = (U @ D @ Vt).T  # map -> truth
+    return float(np.degrees(np.arccos(np.clip((R @ [0, 1, 0])[1], -1, 1))))
+
+
+def test_gravity_matches_python(walk):
+    """With the phone's gravity readings, the engine adds the same "gravity" up candidate as
+    TreeLights' solve does with its segments' up_cam, and the map comes out the same."""
+    from treelights.reconstruction.solve import SolveInput, solve
+
+    frames = [Frame(t, bp) for t, bp, _be in walk["frames"]]
+    wr = analyze(N, None, (frames, walk["w"], walk["h"]), None, None, None)
+    for meta in wr.segments.values():
+        meta["up_cam"] = _up_at(walk["ups"], frames[meta["frame"]].t)
+    span = float(np.ptp(walk["tree"].positions[:, 1]))
+    pm = solve(SolveInput(N, wr.obs, wr.segments, span, [], {}, None, wr.info.get("focal_prior"), "phone"))
+    t, b, off = _packed(walk["frames"], 1)
+    mj, _sj, _vmap = tn.engine_process(N, t, b, off, walk["w"], walk["h"], span, np.ascontiguousarray(walk["ups"]))
+    em = json.loads(mj)
+    pu, eu = pm["quality"]["up_axis"], em["quality"]["up_axis"]
+    assert "gravity" in eu["angles_deg"] and "gravity" in eu["used"]
+    assert eu["used"] == pu["used"]
+    for k, a in pu["angles_deg"].items():
+        assert eu["angles_deg"][k] == pytest.approx(a, abs=0.2)
+    truth = walk["tree"].positions
+    assert _up_error_deg(em, truth) < 2.0 and _up_error_deg(pm, truth) < 2.0
+    P = np.array([l["p"] or [0, 0, 0] for l in pm["leds"]], float)
+    E = np.array([l["p"] or [0, 0, 0] for l in em["leds"]], float)
+    assert [l["status"] for l in pm["leds"]] == [l["status"] for l in em["leds"]]
+    assert np.abs(P - E).max() < 0.01 * span
 
 
 def test_too_short_and_no_leds():

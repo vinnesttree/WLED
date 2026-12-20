@@ -143,7 +143,9 @@ function alignError(P, Y) {
   const RP = P.map((p) => [0, 1, 2].map((a) => R[a][0] * (p[0] - mp[0]) + R[a][1] * (p[1] - mp[1]) + R[a][2] * (p[2] - mp[2])));
   for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) num += RP[i][a] * (Y[i][a] - my[a]);
   const sc = num / pp;
-  return RP.map((r, i) => Math.hypot(...[0, 1, 2].map((a) => sc * r[a] + my[a] - Y[i][a])));
+  const res = RP.map((r, i) => Math.hypot(...[0, 1, 2].map((a) => sc * r[a] + my[a] - Y[i][a])));
+  res.upDeg = Math.acos(Math.max(-1, Math.min(1, R[1][1]))) * 180 / Math.PI;   // the map's +y against the true up
+  return res;
 }
 
 // ---- the fake orientation sensor, replaying the simulator's log ----
@@ -248,6 +250,7 @@ const sensorScript = `(() => {
     }
     if (res.phase === "done") {
       res.result = await page.textContent("#rk");
+      res.ups = await page.evaluate(() => window.__vol.ups);
       await page.click("#bsave");
       await page.waitForFunction(() => window.__vol.saved || /failed/.test(document.getElementById("rmsg").textContent), null, { timeout: 15000 });
       res.saveMsg = await page.textContent("#rmsg");
@@ -292,12 +295,15 @@ const sensorScript = `(() => {
     const d = decodeVmap(mock.maps[0]);
     const idx = d.status.map((s, i) => (s === 1 ? i : -1)).filter((i) => i >= 0);
     const P = idx.map((i) => [d.x[i], d.y[i], d.z[i]]), Y = idx.map((i) => truth[i]);
-    const e = alignError(P, Y).sort((a, b) => a - b);
+    const e0 = alignError(P, Y), upDeg = e0.upDeg, e = e0.slice().sort((a, b) => a - b);
     const ys = truth.map((p) => p[1]), span = Math.max(...ys) - Math.min(...ys);
     const med = e[Math.floor(e.length / 2)] / span, mx = e[e.length - 1] / span;
     console.log(`map: n=${d.n} placed=${d.placed} measured=${idx.length} (${Math.round(100 * idx.length / N)}%); error after similarity alignment: median ${med.toFixed(4)}, max ${mx.toFixed(4)} of the tree height`);
     if (idx.length < 0.85 * N) fails.push(`only ${idx.length} measured`);
     if (med > 0.01 || mx > 0.05) fails.push(`position error median ${med.toFixed(4)} max ${mx.toFixed(4)}`);
+    console.log(`up direction: ${upDeg.toFixed(2)} degrees off` + (res.ups !== undefined ? ` (${res.ups} gravity readings from the walk)` : ""));
+    if (upDeg > 3) fails.push(`the map's up is ${upDeg.toFixed(1)} degrees off`);
+    if (!VIDEO && !(res.ups > 100)) fails.push(`only ${res.ups} gravity readings recorded`);
   }
   if (fails.length) {
     console.log(logs.slice(-30).join("\n"));

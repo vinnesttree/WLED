@@ -192,9 +192,11 @@ pub(crate) mod py {
         PyArray1::from_vec(py, v)
     }
 
-    /// engine_process(n_leds, t, blobs (N,6) f32, offsets, width, height, tree_height_cm or 0)
-    ///   -> (map_json, summary_json, vmap bytes); raises ValueError with the user message.
+    /// engine_process(n_leds, t, blobs (N,6) f32, offsets, width, height, tree_height_cm or 0,
+    /// ups=None (M,4) [t, x, y, z]) -> (map_json, summary_json, vmap bytes); raises ValueError
+    /// with the user message.
     #[pyfunction]
+    #[pyo3(signature = (n_leds, t, blobs, offsets, width, height, tree_height_cm, ups=None))]
     #[allow(clippy::too_many_arguments)]
     fn engine_process<'py>(
         py: Python<'py>,
@@ -205,6 +207,7 @@ pub(crate) mod py {
         width: usize,
         height: usize,
         tree_height_cm: f64,
+        ups: Option<PyReadonlyArray2<'_, f64>>,
     ) -> PyResult<(String, String, Bound<'py, pyo3::types::PyBytes>)> {
         let (t, b, off) = (std(&t), std(&blobs), std(&offsets));
         let (t, b, off) = (
@@ -221,6 +224,12 @@ pub(crate) mod py {
                 height,
             )
             .map_err(crate::pyarr::err)?;
+        }
+        if let Some(u) = ups {
+            let u = std(&u);
+            for r in u.as_slice().unwrap().chunks_exact(4) {
+                sc.add_up(r[0], [r[1], r[2], r[3]]);
+            }
         }
         let r = py
             .detach(|| sc.process(Some(tree_height_cm), |_, _, _| {}))
