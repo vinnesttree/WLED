@@ -60,9 +60,11 @@ details.card2 b{color:var(--f)}
 
 <div class="card h" id="c0">
 <h2>Install the scan engine</h2>
-<div class="sub" id="c0t">This WLED doesn't have the 3D-scan engine yet. It is a one-time setup: choose the file
-<b>WLED_volumetric_engine.wasm.gz</b> that comes with this firmware, and WLED keeps it. After that, scanning works without internet.</div>
-<div class="row"><label class="btn p">Install engine<input type="file" id="feng" accept=".gz,.wasm,application/wasm,application/gzip"></label><span class="sub" id="engst"></span></div>
+<div class="sub" id="c0t"></div>
+<div class="row"><button class="p" id="beng">Download the engine</button><span class="sub" id="engst"></span></div>
+<div class="sub">The phone needs internet for this, once (mobile data, or a Wi-Fi with internet) while it still reaches WLED.
+Offline: <label class="btn">choose the file<input type="file" id="feng" accept=".gz,.wasm,application/wasm,application/gzip"></label>
+<b>WLED_volumetric_engine.wasm.gz</b> that comes with this firmware.</div>
 </div>
 <div class="card" id="cw">
 <h2>Scan the tree</h2>
@@ -221,7 +223,7 @@ self.onmessage = async function (e) {
 </script>
 <script>
 "use strict";
-var CFG = {engineSha: "__ENGINE_SHA__"};
+var CFG = {engineSha: "__ENGINE_SHA__", engineUrls: "__ENGINE_URLS__"};
 var $ = function (id) { return document.getElementById(id); };
 var st = null, busy = false, mapJson = null, vmap = null, wake = null, T = {};
 var ENG = null;          // {module} once the engine is loaded
@@ -283,16 +285,14 @@ function loadEngine() {
   engLoading = (async function () {
     var r = await fetch("/vol/engine.wasm", {cache: "no-cache"});
     if (r.status === 404) {
-      needInstall("This WLED doesn't have the 3D-scan engine yet. It is a one-time setup: choose the file " +
-        "<b>WLED_volumetric_engine.wasm.gz</b> that comes with this firmware, and WLED keeps it. After that, scanning works without internet.");
+      needInstall("This WLED doesn't have the 3D-scan engine yet. It is a one-time setup: WLED keeps it, and after that scanning works without internet.");
       throw new Error("The scan engine isn't installed on this WLED yet (see above).");
     }
     if (!r.ok) throw new Error("Couldn't load the scan engine from WLED: HTTP " + r.status);
     var b = new Uint8Array(await r.arrayBuffer());
     var sha = await sha256hex(b);
     if (CFG.engineSha.indexOf("__") < 0 && sha !== CFG.engineSha) {
-      needInstall("The scan engine on this WLED doesn't match this firmware (it was installed for another version). " +
-        "Choose the file <b>WLED_volumetric_engine.wasm.gz</b> that comes with this firmware to update it.");
+      needInstall("The scan engine on this WLED doesn't match this firmware (it was installed for another version): install this firmware's engine to update it.");
       throw new Error("The scan engine on this WLED is for another firmware version (see above).");
     }
     show($("c0"), false);
@@ -305,37 +305,72 @@ function loadEngine() {
 }
 async function gunzip(b) { return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()); }
 async function gzip(b) { return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()); }
+// engine file (gzipped or not) -> gzipped, if it is this firmware's engine
+async function checkEngine(b) {
+  var raw, gz, bad = function (m) { var e = new Error(m); e.check = true; return e; };
+  if (b[0] === 0x1f && b[1] === 0x8b) {
+    gz = b;
+    try { raw = await gunzip(b); } catch (e) { throw bad("the file is damaged (not a valid gzip file)"); }
+  } else { raw = b; gz = await gzip(b); }
+  if (raw[0] !== 0 || raw[1] !== 0x61 || raw[2] !== 0x73 || raw[3] !== 0x6d) throw bad("this isn't the scan engine (not a WebAssembly file)");
+  if (CFG.engineSha.indexOf("__") < 0 && await sha256hex(raw) !== CFG.engineSha) throw bad("this file is another version of the engine than this firmware needs");
+  return gz;
+}
+// stores the gzipped engine on WLED, then loads it from there
+async function installEngine(gz, s) {
+  s.textContent = "Installing…";
+  for (var attempt = 0; ; attempt++) {
+    try {
+      showState(await api("/vol/engine", {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: gz}));
+      break;
+    } catch (e) {
+      if (e.status === 401) throw new Error("WLED's settings are locked with a PIN: unlock them (Config) and try again");
+      if (e.status === 507 && attempt === 0) {
+        // WLED frees its cached 3D-effect loops (they are rendered again later); then there is room
+        s.textContent = "Making room on WLED…";
+        await new Promise(function (r) { setTimeout(r, 2500); });
+        continue;
+      }
+      if (e.status === 507) throw new Error("not enough free space on WLED (delete unused presets or files)");
+      throw e;
+    }
+  }
+  ENG = null; engLoading = null;
+  await loadEngine();
+  s.textContent = "Installed (" + Math.round(gz.length / 1024) + " KB).";
+}
 $("feng").onchange = async function () {
   var f = this.files[0]; this.value = "";
   if (!f) return;
   var s = $("engst"); s.textContent = "Checking…"; err("");
+  try { await installEngine(await checkEngine(new Uint8Array(await f.arrayBuffer())), s); }
+  catch (e) { s.textContent = ""; err("Couldn't install the engine: " + e.message); }
+};
+// downloads this firmware's engine (jsDelivr, then GitHub; pinned to a commit, checked by its SHA-256)
+$("beng").onclick = async function () {
+  var s = $("engst"), urls = CFG.engineUrls.indexOf("__") < 0 ? CFG.engineUrls.split(" ").filter(Boolean) : [], why = null, gz = null;
+  err("");
+  if (!urls.length) return err("This firmware has no download address for the engine (it was built from an uncommitted engine): choose the file instead.");
+  this.disabled = true;
   try {
-    var b = new Uint8Array(await f.arrayBuffer()), raw, gz;
-    if (b[0] === 0x1f && b[1] === 0x8b) { gz = b; raw = await gunzip(b); } else { raw = b; gz = await gzip(b); }
-    if (raw[0] !== 0 || raw[1] !== 0x61 || raw[2] !== 0x73 || raw[3] !== 0x6d) throw new Error("this isn't the scan engine (not a WebAssembly file)");
-    var sha = await sha256hex(raw);
-    if (CFG.engineSha.indexOf("__") < 0 && sha !== CFG.engineSha) throw new Error("this file is another version of the engine than this firmware needs");
-    s.textContent = "Installing…";
-    for (var attempt = 0; ; attempt++) {
+    for (var i = 0; i < urls.length && !gz; i++) {
+      s.textContent = "Downloading…";
       try {
-        showState(await api("/vol/engine", {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: gz}));
-        break;
+        var r = await fetch(urls[i], {cache: "no-store", signal: self.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(90000) : undefined});
+        if (!r.ok) throw new Error("the download server answered HTTP " + r.status + " (" + new URL(urls[i]).host + ")");
+        s.textContent = "Checking…";
+        gz = await checkEngine(new Uint8Array(await r.arrayBuffer()));
       } catch (e) {
-        if (e.status === 401) throw new Error("WLED's settings are locked with a PIN: unlock them (Config) and try again");
-        if (e.status === 507 && attempt === 0) {
-          // WLED frees its cached 3D-effect loops (they are rendered again later); then there is room
-          s.textContent = "Making room on WLED…";
-          await new Promise(function (r) { setTimeout(r, 2500); });
-          continue;
-        }
-        if (e.status === 507) throw new Error("not enough free space on WLED (delete unused presets or files)");
-        throw e;
+        // the most telling reason wins: a bad file, then an HTTP error, then no connection
+        var w = e.check ? 3 : /HTTP/.test(e.message) ? 2 : 1;
+        if (!why || w > why.w) why = {w: w, msg: e.check ? "the downloaded engine doesn't match this firmware (checksum mismatch): choose the file instead" :
+          w === 2 ? e.message : "no internet. The phone must be online to download the engine (mobile data, or a Wi-Fi with internet) while it still reaches WLED; or choose the file instead"};
       }
     }
-    ENG = null; engLoading = null;
-    await loadEngine();
-    s.textContent = "Installed (" + Math.round(gz.length / 1024) + " KB).";
-  } catch (e) { s.textContent = ""; err("Couldn't install the engine: " + e.message); }
+    if (!gz) throw new Error(why.msg);
+    await installEngine(gz, s);
+  } catch (e) { s.textContent = ""; err("Couldn't download the engine: " + e.message); }
+  this.disabled = false;
 };
 
 /* ---- workers ---- */
