@@ -1,3 +1,34 @@
+# WLED Volumetric: 3D LED effects from a smartphone scan
+
+This is a fork of [WLED](https://github.com/wled/WLED) that adds **volumetric effects**: walk once
+around your LED tree (or any free-form LED object) with a smartphone, and WLED learns where every
+LED is in 3D. Effects then work in real space instead of along the strip: stripes that wind round
+the tree, waves that rise through it, shapes that sweep across it.
+
+No app and no server: the phone only uses its browser, and the ESP32 serves everything, including
+the scan engine. The scan and the effects are a port of [TreeLights](https://github.com/vinnesttree/treelights).
+
+**How it works**
+
+1. **Start the scan** from WLED's UI (**Info → 3D scan**). The first time, the page installs the scan
+   engine onto WLED.
+2. **Walk around the tree.** WLED blinks a coded pattern so each LED gives away its number, and the
+   phone films the tree while you walk once around it. A ring on screen shows which sides are done.
+3. **Build the map.** The phone works out where every LED is in 3D, using its motion sensor for
+   which way is up, and saves the map to WLED.
+4. **Pick a "3D …" effect.** The ESP32 renders it as a seamless loop and plays it back; WLED's
+   **Peek** shows the tree in 3D with the live colours.
+
+Everything else is ordinary WLED. The feature lives in the
+[`volumetric` usermod](usermods/volumetric/readme.md) (overview and how to enable it), with the full
+documentation in [docs/volumetric/README.md](docs/volumetric/README.md). ESP32 only.
+
+This fork is not intended for merging into WLED itself unless the WLED developers ask for it.
+
+---
+
+*WLED's own readme follows.*
+
 <p align="center">
   <img src="/images/wled_logo_akemi.png">
   <a href="https://github.com/wled-dev/WLED/releases"><img src="https://img.shields.io/github/release/wled-dev/WLED.svg?style=flat-square"></a>

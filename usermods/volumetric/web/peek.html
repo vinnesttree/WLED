@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1">
+<title>WLED 3D Peek</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#msg { position: absolute; top: 50%; width: 100%; transform: translateY(-50%); text-align: center; color: #888; font: 14px sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="msg">Loading 3D map…</div>
+<script>
+// 3D Peek of the volumetric usermod: the scanned LED positions (GET /vol/map, VMAP v1), coloured
+// live from WLED's liveview WebSocket stream ({"lv":true} -> binary 'L' frames).
+"use strict";
+const c = document.getElementById("c"), ctx = c.getContext("2d"), msg = document.getElementById("msg");
+let n = 0, px, py, pz, on, col, sx, sy, cnt = 0;  // positions (centred, unit height), placed flags, colours (RGB), screen positions
+let yaw = 0, pitch = 0.25, drag = null, last = 0, W = 0, H = 0, dpr = 1;
+
+function decode(buf) {  // VMAP v1 -> positions; null if invalid or empty
+  const v = new DataView(buf);
+  if (buf.byteLength < 32 || String.fromCharCode(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3)) !== "VMAP" || v.getUint16(4, true) !== 1) return null;
+  const hs = v.getUint16(6, true), m = v.getUint32(8, true);
+  if (!m || buf.byteLength < hs + m * 12) return null;
+  n = m; px = new Float32Array(n); py = new Float32Array(n); pz = new Float32Array(n); on = new Uint8Array(n);
+  col = new Uint8Array(n * 3); sx = new Float32Array(n); sy = new Float32Array(n);
+  let y0 = 1e9, y1 = -1e9, r = 0, k = 0;
+  for (let i = 0; i < n; i++) {
+    const o = hs + i * 12;
+    if (!v.getUint8(o + 10)) continue;  // status 0: no position
+    on[i] = 1; k++;
+    px[i] = v.getInt16(o, true) / 8192; py[i] = v.getInt16(o + 2, true) / 8192; pz[i] = v.getInt16(o + 4, true) / 8192;
+    y0 = Math.min(y0, py[i]); y1 = Math.max(y1, py[i]); r = Math.max(r, Math.hypot(px[i], pz[i]));
+  }
+  if (!k) return null;
+  const s = 1 / Math.max(y1 - y0, 2 * r, 1e-3), ym = (y0 + y1) / 2;  // fit the height or the width into 1
+  for (let i = 0; i < n; i++) { px[i] *= s; pz[i] *= s; py[i] = (py[i] - ym) * s; }
+  return k;
+}
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  W = c.width = Math.round(c.clientWidth * dpr); H = c.height = Math.round(c.clientHeight * dpr);
+}
+
+function draw() {
+  if (c.clientWidth * dpr !== W || c.clientHeight * dpr !== H) resize();
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = "lighter";  // overlapping dots add up, like light
+  const s = Math.min(W, H) * 0.85, cy = Math.cos(yaw), sy_ = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const dot = Math.max(1.5, s / Math.sqrt(cnt || 1) / 7);
+  for (let i = 0; i < n; i++) {
+    if (!on[i]) continue;
+    const x = px[i] * cy - pz[i] * sy_, z1 = px[i] * sy_ + pz[i] * cy;  // yaw about the trunk
+    const y = py[i] * cp - z1 * sp, z = py[i] * sp + z1 * cp;          // then pitch
+    const f = 3 / (3 + z);                                                // mild perspective
+    sx[i] = W / 2 + x * s * f; sy[i] = H / 2 - y * s * f;
+    const r = col[i * 3], g = col[i * 3 + 1], b = col[i * 3 + 2];
+    ctx.fillStyle = (r | g | b) ? `rgb(${r},${g},${b})` : "#141414";     // unlit LEDs stay faintly visible
+    ctx.beginPath(); ctx.arc(sx[i], sy[i], dot * f, 0, 6.2832); ctx.fill();
+    if (r | g | b) {
+      ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(sx[i], sy[i], dot * f * 2.5, 0, 6.2832); ctx.fill(); ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function frame(t) {
+  if (!drag) yaw += Math.min(t - last, 100) * 0.00025;  // slow auto-rotation
+  last = t;
+  draw();
+  requestAnimationFrame(frame);
+}
+
+function onLive(a, skip) {  // 'L' frame -> colours; entry k is LED k*skip (and fills the LEDs it stands for)
+  const o = a[1] == 2 ? 4 : 2, m = Math.floor((a.length - o) / 3);
+  for (let k = 0; k < m; k++) for (let j = 0; j < skip; j++) {
+    const i = k * skip + j;
+    if (i >= n) return;
+    col.set(a.subarray(o + k * 3, o + k * 3 + 3), i * 3);
+  }
+}
+
+function live(count) {
+  const skip = Math.floor((count - 1) / 1024) + 1;  // as sendLiveLedsWs() (wled00/ws.cpp)
+  let ws;
+  try { ws = top.window.ws; } catch (e) {}  // reuse the UI's WebSocket
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+    ws.binaryType = "arraybuffer";
+    ws.addEventListener("open", () => ws.send('{"lv":true}'));
+  } else ws.send('{"lv":true}');
+  ws.addEventListener("message", (e) => {
+    if (Object.prototype.toString.call(e.data) !== "[object ArrayBuffer]") return;  // also the UI's (another window's) ArrayBuffer
+    const a = new Uint8Array(e.data);
+    if (a[0] == 76) onLive(a, skip);  // 'L'
+  });
+}
+
+c.addEventListener("pointerdown", (e) => { drag = [e.clientX, e.clientY]; c.setPointerCapture(e.pointerId); });
+c.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  yaw += (e.clientX - drag[0]) * 0.01; pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - drag[1]) * 0.01));
+  drag = [e.clientX, e.clientY];
+});
+c.addEventListener("pointerup", () => { drag = null; });
+
+Promise.all([
+  fetch("/vol/map").then((r) => r.ok ? r.arrayBuffer() : null).catch(() => null),
+  fetch("/json/info").then((r) => r.json()).catch(() => ({})),
+]).then(([buf, info]) => {
+  cnt = buf ? decode(buf) : 0;
+  if (!cnt) { msg.textContent = "No 3D map yet: scan the tree first (Info → 3D scan)."; return; }
+  msg.remove();
+  resize();
+  live((info.leds && info.leds.count) || n);
+  requestAnimationFrame(frame);
+});
+window.__peek = { draw, get n() { return n; }, get on() { return on; }, get col() { return col; }, get sx() { return sx; }, get sy() { return sy; } };  // for tests
+</script>
+</body>
+</html>
