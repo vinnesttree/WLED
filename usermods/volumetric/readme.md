@@ -121,7 +121,12 @@ back, interpolating between frames at WLED's frame rate:
   shortened to fit the cache (minimum 4 s; the frame rate drops to 15 if that gives a longer loop);
 * the last 1.5 s are crossfaded into the start, so the loop has no visible seam;
 * rendering runs in ~10 ms slices per frame, so WLED stays responsive. A dim progress bar shows while
-  the first loop renders; a changed effect keeps showing the previous loop until the new one is ready;
+  the first loop renders; a changed effect keeps showing the previous loop until the new one is ready,
+  unless LittleFS has no room for the new loop at full length beside it: then the old loop file is
+  dropped first (also when nothing plays it any more, after a reboot or a map change), and if there is
+  still no room, the loop files of segments that aren't playing;
+* if a loop can't be made (no memory, or no room even for 4 s), the segment stays black with its first
+  LED dim red, and `/vol/state` says why (`render.segments[].why`); it is tried again every 10 s;
 * cache: PSRAM if available (and enabled), otherwise one file per segment, `/vc<segment>.bin`, on
   LittleFS. The file header holds the full cache key (effect, sliders, checkboxes, palette + its
   contents, colours, map id, segment layout, frame rate), so re-selecting the same effect with the
@@ -171,7 +176,7 @@ The Info page shows the map status ("3D map").
 |---|---|
 | `GET /vol` | phone page |
 | `GET /vol/peek` | 3D Peek: the map's LEDs in 3D, coloured live from WLED's liveview WebSocket |
-| `GET /vol/state` | `{"n", "scan": {"on", "level", "level_max", "t_ms"}, "map": {"present", "n", "id", "measured", "placed", "span_cm"}, "engine": {"present", "bytes"}, "https": {"on", "port", "error"}, "fx", "fw": "vol-3"}` |
+| `GET /vol/state` | `{"n", "scan": {"on", "level", "level_max", "t_ms"}, "map": {"present", "n", "id", "measured", "placed", "span_cm"}, "engine": {"present", "bytes"}, "https": {"on", "port", "error"}, "fx", "fw": "vol-4", "render": {"fs_free", "fs_total", "heap_free", "heap_block", "segments": [{"seg", "state" (rendering, ready, failed, waiting), "progress" (%), "loop_s", "why" (why a render couldn't start)}]}}` |
 | `POST /vol/https` | `{"on": true}` / `{"on": false}`: start or stop the HTTPS server (port 443) → state |
 | `POST /vol/scan` | `{"on": true, "level": 48}` / `{"on": false}` → state (409 during realtime) |
 | `POST /vol/map` | binary `VMAP` v1 map (`application/octet-stream`) → state; 400 if invalid |

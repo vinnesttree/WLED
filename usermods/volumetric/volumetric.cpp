@@ -191,6 +191,7 @@ struct SegState {
   bool haveWant = false;
   uint32_t wantSince = 0;
   bool failed = false;           // planning/allocation failed for `want`
+  const char* why = nullptr;     // why the last render couldn't start (reported in /vol/state)
   CacheKey failedKey;
   uint32_t failedAt = 0;
   // ready loop
@@ -252,6 +253,11 @@ class VolumetricUsermod : public Usermod {
   std::atomic<bool> pendPurge{false};
   std::atomic<uint8_t> pendHttps{0};         // 1: start HTTPS, 2: stop        // free the loop caches (an engine upload needs the space)
   std::atomic<uint32_t> holdJobsUntil{0};    // no new renders before this (millis; 0: none), while the upload runs
+  // render diagnostics for /vol/state, written in loop() (double buffer: the web server reads the other one)
+  char diag[2][384] = {{"{}"}, {"{}"}};
+  std::atomic<uint8_t> diagCur{0};
+  uint32_t diagAt = 0;
+  void updateDiag();
   MapInfo pendMapInfo;                       // info of the newest pending map (for /vol/state replies)
   volatile bool pendMapValid = false;
 
@@ -339,7 +345,30 @@ void VolumetricUsermod::setup() {
   registerHttp();
 }
 
+void VolumetricUsermod::updateDiag() {
+  const uint8_t nb = diagCur.load() ^ 1;
+  char* d = diag[nb];
+  const size_t cap = sizeof(diag[0]);
+  size_t total = WLED_FS.totalBytes(), used = WLED_FS.usedBytes();
+  int k = snprintf_P(d, cap, PSTR("{\"fs_free\":%lu,\"fs_total\":%lu,\"heap_free\":%lu,\"heap_block\":%lu,\"segments\":["),
+                     (unsigned long)(total > used ? total - used : 0), (unsigned long)total,
+                     (unsigned long)ESP.getFreeHeap(), (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+  bool first = true;
+  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS && k > 0 && (size_t)k < cap; i++) {
+    SegState* st = segs[i];
+    if (!st) continue;
+    const char* what = st->job ? "rendering" : st->ready ? "ready" : st->failed ? "failed" : "waiting";
+    int pct = st->job && st->job->rnd.total() ? (int)(100ULL * st->job->rnd.done() / st->job->rnd.total()) : -1;
+    k += snprintf_P(d + k, cap - k, PSTR("%s{\"seg\":%u,\"state\":\"%s\",\"progress\":%d,\"loop_s\":%.1f,\"why\":\"%s\"}"),
+                    first ? "" : ",", (unsigned)i, what, pct, st->ready ? st->hdr.loopMs / 1000.0 : 0.0,
+                    st->failed && st->why ? st->why : "");
+    first = false;
+  }
+  if (k > 0 && (size_t)k + 3 < cap) { strcpy(d + k, "]}"); diagCur.store(nb); }
+}
+
 void VolumetricUsermod::loop() {
+  if (millis() - diagAt > 1000) { diagAt = millis(); updateDiag(); }
   // requests from the web server
   uint8_t ps = pendScan.exchange(0);
   uint8_t pl = pendLevel.exchange(0);
@@ -568,12 +597,15 @@ String VolumetricUsermod::stateJson() {
     PSTR("{\"n\":%u,\"scan\":{\"on\":%s,\"level\":%u,\"level_max\":%u,\"t_ms\":%lu},"
          "\"map\":{\"present\":%s,\"n\":%lu,\"id\":%lu,\"measured\":%u,\"placed\":%u,\"span_cm\":%.1f},"
          "\"engine\":{\"present\":%s,\"bytes\":%lu},\"https\":{\"on\":%s,\"port\":%u,\"error\":\"%s\"},"
-         "\"fx\":%u,\"fw\":\"vol-3\"}"),
+         "\"fx\":%u,\"fw\":\"vol-4\",\"render\":"),
     (unsigned)strip.getLengthTotal(), on ? "true" : "false", (unsigned)lv, (unsigned)lmax, (unsigned long)tms,
     mp ? "true" : "false", (unsigned long)mi.n, (unsigned long)mi.id, (unsigned)mi.measured, (unsigned)mi.placed,
     (double)mi.spanCm, eng ? "true" : "false", (unsigned long)eng, https.running ? "true" : "false", (unsigned)HTTPS_PORT,
     https.error, (unsigned)fxRegistered);
-  return String(b);
+  String out(b);
+  out += diag[diagCur.load()];
+  out += '}';
+  return out;
 }
 
 // collects a request body (up to maxLen) in request->_tempObject (freed by the request)
@@ -986,14 +1018,16 @@ bool VolumetricUsermod::loadGeom(Job* j, const Segment& seg, uint16_t len) {
 bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const CacheKey& key, const Segment& seg, uint16_t len) {
   const volfx::Info& info = volfx::EFFECTS[k];
   const size_t frameBytes = (size_t)len * 3;
+  auto fail = [&](const char* why) { st->why = why; abortJob(st, idx); return false; };
   Job* j = new (std::nothrow) Job();
-  if (!j) return false;
+  if (!j) { st->why = "memory (job)"; return false; }
   st->job = j;
   j->usePsram = usePsram();
 
   // effect, parameters, palette, geometry
   j->pal = new (std::nothrow) volfx::Palette;
-  if (!j->pal || !loadGeom(j, seg, len)) { abortJob(st, idx); return false; }
+  if (!j->pal) return fail("memory (palette)");
+  if (!loadGeom(j, seg, len)) return fail(mapPresent ? "memory or map read (geometry)" : "memory (geometry)");
   TBlendType blend = NOBLEND;
   switch (paletteBlend) {
     case 0: case 2: blend = LINEARBLEND_NOWRAP; break;
@@ -1009,7 +1043,7 @@ bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const Cac
   prm.check1 = seg.check1; prm.check2 = seg.check2; prm.check3 = seg.check3;
   for (int i = 0; i < 3; i++) { uint32_t c = SEGCOLOR(i); prm.colors[i] = {(uint8_t)R(c), (uint8_t)G(c), (uint8_t)B(c)}; }
   j->fx = info.create();
-  if (!j->fx) { abortJob(st, idx); return false; }
+  if (!j->fx) return fail("memory (effect)");
   j->g = j->geom.geom();
   j->fx->setup(j->g, 0, len, prm, *j->pal, key.crc());
   delete j->pal;   // copied by the effect
@@ -1017,32 +1051,51 @@ bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const Cac
 
   // black mask: LEDs without a position (with a real map, or for effects that need one), LEDs outside the map
   j->black = static_cast<uint8_t*>(d_malloc(len));
-  if (!j->black) { abortJob(st, idx); return false; }
+  if (!j->black) return fail("memory (mask)");
   for (uint16_t i = 0; i < len; i++) j->black[i] = j->geom.status[i] == 0 && (mapPresent || info.needsMap);
 
   // plan the loop within the cache budget
-  uint64_t budget = (uint64_t)cfgMaxKB * 1024;
-  if (j->usePsram) {
-    size_t freePs = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    size_t avail = freePs > PSRAM_MARGIN ? freePs - PSRAM_MARGIN : 0;
-    size_t blk = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
-    if (avail > blk) avail = blk;
-    if (budget > avail) budget = avail;
-  } else {
-    size_t total = WLED_FS.totalBytes(), used = WLED_FS.usedBytes();
-    size_t freeFs = total > used ? total - used : 0;
-    if (freeFs < FS_MARGIN + 64 * 1024 && st->ready && !st->psBuf) {   // make room: drop the old loop
-      dropReady(st, idx, true);
-      used = WLED_FS.usedBytes();
-      freeFs = total > used ? total - used : 0;
-    }
-    size_t avail = freeFs > FS_MARGIN ? freeFs - FS_MARGIN : 0;
-    if (budget > avail) budget = avail;
-  }
-  if (budget > CACHE_HDR) budget -= CACHE_HDR; else budget = 0;
   float rate = volfx::rate(seg.speed);
-  LoopPlan plan = planLoop(j->fx->period(), rate, frameBytes, budget, cfgFps);
-  if (!plan.ok) { abortJob(st, idx); return false; }
+  const LoopPlan want = planLoop(j->fx->period(), rate, frameBytes, UINT64_MAX / 2, cfgFps);
+  auto budget = [&]() -> uint64_t {
+    uint64_t b = (uint64_t)cfgMaxKB * 1024;
+    if (j->usePsram) {
+      size_t freePs = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+      size_t avail = freePs > PSRAM_MARGIN ? freePs - PSRAM_MARGIN : 0;
+      size_t blk = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+      if (avail > blk) avail = blk;
+      if (b > avail) b = avail;
+    } else {
+      size_t total = WLED_FS.totalBytes(), used = WLED_FS.usedBytes();
+      size_t freeFs = total > used ? total - used : 0;
+      size_t avail = freeFs > FS_MARGIN ? freeFs - FS_MARGIN : 0;
+      if (b > avail) b = avail;
+    }
+    return b > CACHE_HDR ? b - CACHE_HDR : 0;
+  };
+  auto planNow = [&]() { return planLoop(j->fx->period(), rate, frameBytes, budget(), cfgFps); };
+  auto shortOf = [&](const LoopPlan& p) { return !p.ok || p.loopMs < want.loopMs || p.fps < want.fps; };
+  char fn[16];
+  if (!j->usePsram) { segFileName(fn, idx, true); if (WLED_FS.exists(fn)) WLED_FS.remove(fn); }   // rewritten below anyway
+  LoopPlan plan = planNow();
+  // Loops are sized to the space that is left, so the previous loop of this segment usually holds
+  // most of it. It is replaced when this render finishes anyway: drop it now when the new loop
+  // wouldn't get its full length otherwise (also when it isn't loaded: after a reboot, or after a
+  // map change, it is a file nobody plays any more).
+  if (!j->usePsram && shortOf(plan)) {
+    segFileName(fn, idx, false);
+    if (st->ready || WLED_FS.exists(fn)) { dropReady(st, idx, true); plan = planNow(); }
+  }
+  // still no room: loops of other segment slots that nobody plays now (rendered again when needed)
+  if (!j->usePsram && !plan.ok) {
+    for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++) {
+      if (i == idx || (segs[i] && (segs[i]->ready || segs[i]->job))) continue;
+      segFileName(fn, i, false); if (WLED_FS.exists(fn)) WLED_FS.remove(fn);
+      segFileName(fn, i, true);  if (WLED_FS.exists(fn)) WLED_FS.remove(fn);
+    }
+    plan = planNow();
+  }
+  if (!plan.ok) return fail(j->usePsram ? "no room in PSRAM for a 4 s loop" : "no room on LittleFS for a 4 s loop");
   j->hdr.key = key;
   j->hdr.F = plan.F; j->hdr.FX = plan.FX; j->hdr.loopMs = plan.loopMs; j->hdr.fps = plan.fps;
 
@@ -1050,24 +1103,25 @@ bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const Cac
   j->fbuf = static_cast<float*>(d_malloc(sizeof(float) * 3 * len));
   j->cur = static_cast<uint8_t*>(d_malloc(frameBytes));
   j->tmp = static_cast<uint8_t*>(d_malloc(frameBytes));
-  if (!j->fbuf || !j->cur || !j->tmp) { abortJob(st, idx); return false; }
+  if (!j->fbuf || !j->cur || !j->tmp) return fail("memory (frame buffers)");
 
   // store
   FrameStore* store = nullptr;
   if (j->usePsram) {
     j->psBuf = static_cast<uint8_t*>(heap_caps_malloc(plan.storedFrames() * frameBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!j->psBuf) { abortJob(st, idx); return false; }
+    if (!j->psBuf) return fail("memory (PSRAM loop)");
     j->ps = new (std::nothrow) PsramStore(j->psBuf, frameBytes);
     store = j->ps;
   } else {
-    char fn[16]; segFileName(fn, idx, true);
+    segFileName(fn, idx, true);
     j->file.f = WLED_FS.open(fn, "w+");
     j->file.fb = frameBytes;
     uint8_t h[CACHE_HDR];
     j->hdr.encode(h);
     if (j->file.f && j->file.f.write(h, CACHE_HDR) == CACHE_HDR) store = &j->file;
   }
-  if (!store) { abortJob(st, idx); return false; }
+  if (!store) return fail("can't write the loop file");
+  st->why = nullptr;
   j->rnd.begin(plan, j->fx, len, j->fbuf, j->cur, j->tmp, j->black);
   return true;
 }
@@ -1101,7 +1155,7 @@ void VolumetricUsermod::runJob(SegState* st, uint8_t idx) {
     first = false;
     int r = j->rnd.step(store);
     if (r < 0) {   // store failed (FS full?)
-      st->failed = true; st->failedKey = j->hdr.key; st->failedAt = millis();
+      st->failed = true; st->failedKey = j->hdr.key; st->failedAt = millis(); st->why = "writing the loop failed (LittleFS full?)";
       abortJob(st, idx);
       return;
     }
