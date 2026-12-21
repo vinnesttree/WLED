@@ -33,6 +33,7 @@ constexpr uint32_t SCAN_MAX_MS     = 10UL * 60UL * 1000UL;  // auto-stop
 constexpr uint32_t DEBOUNCE_MS     = 600;
 constexpr uint32_t FS_MARGIN       = 96 * 1024;             // LittleFS space kept free (presets, cfg, wear levelling)
 constexpr uint32_t PSRAM_MARGIN    = 512 * 1024;
+constexpr uint32_t DRAM_KEEP       = 64 * 1024;             // internal RAM left free when a loop is kept in RAM
 constexpr uint8_t  MAX_TRAMPOLINES = 32;
 constexpr size_t   MAX_JSON_BODY   = 256;
 constexpr size_t   MAX_ENGINE_BYTES = 1024 * 1024;           // upload limit for the scan engine
@@ -180,10 +181,11 @@ struct Job {
   GeomArrays geom;
   volfx::Geom g;                 // effects keep a pointer to the Geom struct itself: lives as long as fx
   volfx::Palette* pal = nullptr;
-  uint8_t* psBuf = nullptr;      // PSRAM frames (when using PSRAM)
+  uint8_t* psBuf = nullptr;      // frames in memory (PSRAM, or internal RAM for one cycle)
   PsramStore* ps = nullptr;
   FileStore file;                // LittleFS store (otherwise)
-  bool usePsram = false;
+  bool inMem = false;            // frames in psBuf, not in the file
+  uint32_t memCaps = 0;          // heap_caps of psBuf
 };
 
 struct SegState {
@@ -197,7 +199,7 @@ struct SegState {
   // ready loop
   bool ready = false;
   CacheHeader hdr;
-  uint8_t* psBuf = nullptr;      // PSRAM frames, or nullptr when the loop is in /vc<idx>.bin
+  uint8_t* psBuf = nullptr;      // frames in memory (PSRAM or internal RAM), or nullptr when the loop is in /vc<idx>.bin
   File play;                     // open playback file (LittleFS)
   uint8_t* fa = nullptr;         // two cached frames for interpolation (file playback)
   uint8_t* fb = nullptr;
@@ -254,7 +256,7 @@ class VolumetricUsermod : public Usermod {
   std::atomic<uint8_t> pendHttps{0};         // 1: start HTTPS, 2: stop        // free the loop caches (an engine upload needs the space)
   std::atomic<uint32_t> holdJobsUntil{0};    // no new renders before this (millis; 0: none), while the upload runs
   // render diagnostics for /vol/state, written in loop() (double buffer: the web server reads the other one)
-  char diag[2][384] = {{"{}"}, {"{}"}};
+  char diag[2][640] = {{"{}"}, {"{}"}};
   std::atomic<uint8_t> diagCur{0};
   uint32_t diagAt = 0;
   void updateDiag();
@@ -359,8 +361,11 @@ void VolumetricUsermod::updateDiag() {
     if (!st) continue;
     const char* what = st->job ? "rendering" : st->ready ? "ready" : st->failed ? "failed" : "waiting";
     int pct = st->job && st->job->rnd.total() ? (int)(100ULL * st->job->rnd.done() / st->job->rnd.total()) : -1;
-    k += snprintf_P(d + k, cap - k, PSTR("%s{\"seg\":%u,\"state\":\"%s\",\"progress\":%d,\"loop_s\":%.1f,\"why\":\"%s\"}"),
+    const char* where = !st->ready ? "" : !st->psBuf ? "file" : usePsram() ? "psram" : "ram";
+    k += snprintf_P(d + k, cap - k,
+                    PSTR("%s{\"seg\":%u,\"state\":\"%s\",\"progress\":%d,\"loop_s\":%.2f,\"fps\":%u,\"cycle\":%s,\"store\":\"%s\",\"why\":\"%s\"}"),
                     first ? "" : ",", (unsigned)i, what, pct, st->ready ? st->hdr.loopMs / 1000.0 : 0.0,
+                    st->ready ? (unsigned)st->hdr.fps : 0u, st->ready && st->hdr.FX == 0 ? "true" : "false", where,
                     st->failed && st->why ? st->why : "");
     first = false;
   }
@@ -471,6 +476,15 @@ void VolumetricUsermod::startScan() {
   }
   levelMax = computeLevelMax();
   if (scan.on) return;   // already running: a new level applies at the next cycle
+  // loops kept in internal RAM give it back while the pattern runs (the HTTPS server needs it; the
+  // pattern hides the effects anyway): they are rendered again afterwards
+  if (!usePsram()) {
+    for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++) {
+      if (!segs[i]) continue;
+      abortJob(segs[i], i);
+      if (segs[i]->psBuf) { dropReady(segs[i], i, false); segs[i]->haveWant = false; }
+    }
+  }
   // remember what we change
   scan.bri = bri;
   scan.gamma = gammaCorrectCol;
@@ -1022,7 +1036,6 @@ bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const Cac
   Job* j = new (std::nothrow) Job();
   if (!j) { st->why = "memory (job)"; return false; }
   st->job = j;
-  j->usePsram = usePsram();
 
   // effect, parameters, palette, geometry
   j->pal = new (std::nothrow) volfx::Palette;
@@ -1054,62 +1067,86 @@ bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const Cac
   if (!j->black) return fail("memory (mask)");
   for (uint16_t i = 0; i < len; i++) j->black[i] = j->geom.status[i] == 0 && (mapPresent || info.needsMap);
 
-  // plan the loop within the cache budget
-  float rate = volfx::rate(seg.speed);
-  const LoopPlan want = planLoop(j->fx->period(), rate, frameBytes, UINT64_MAX / 2, cfgFps);
-  auto budget = [&]() -> uint64_t {
-    uint64_t b = (uint64_t)cfgMaxKB * 1024;
-    if (j->usePsram) {
-      size_t freePs = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-      size_t avail = freePs > PSRAM_MARGIN ? freePs - PSRAM_MARGIN : 0;
-      size_t blk = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
-      if (avail > blk) avail = blk;
-      if (b > avail) b = avail;
-    } else {
-      size_t total = WLED_FS.totalBytes(), used = WLED_FS.usedBytes();
-      size_t freeFs = total > used ? total - used : 0;
-      size_t avail = freeFs > FS_MARGIN ? freeFs - FS_MARGIN : 0;
-      if (b > avail) b = avail;
-    }
-    return b > CACHE_HDR ? b - CACHE_HDR : 0;
-  };
-  auto planNow = [&]() { return planLoop(j->fx->period(), rate, frameBytes, budget(), cfgFps); };
-  auto shortOf = [&](const LoopPlan& p) { return !p.ok || p.loopMs < want.loopMs || p.fps < want.fps; };
-  char fn[16];
-  if (!j->usePsram) { segFileName(fn, idx, true); if (WLED_FS.exists(fn)) WLED_FS.remove(fn); }   // rewritten below anyway
-  LoopPlan plan = planNow();
-  // Loops are sized to the space that is left, so the previous loop of this segment usually holds
-  // most of it. It is replaced when this render finishes anyway: drop it now when the new loop
-  // wouldn't get its full length otherwise (also when it isn't loaded: after a reboot, or after a
-  // map change, it is a file nobody plays any more).
-  if (!j->usePsram && shortOf(plan)) {
-    segFileName(fn, idx, false);
-    if (st->ready || WLED_FS.exists(fn)) { dropReady(st, idx, true); plan = planNow(); }
-  }
-  // still no room: loops of other segment slots that nobody plays now (rendered again when needed)
-  if (!j->usePsram && !plan.ok) {
-    for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++) {
-      if (i == idx || (segs[i] && (segs[i]->ready || segs[i]->job))) continue;
-      segFileName(fn, i, false); if (WLED_FS.exists(fn)) WLED_FS.remove(fn);
-      segFileName(fn, i, true);  if (WLED_FS.exists(fn)) WLED_FS.remove(fn);
-    }
-    plan = planNow();
-  }
-  if (!plan.ok) return fail(j->usePsram ? "no room in PSRAM for a 4 s loop" : "no room on LittleFS for a 4 s loop");
-  j->hdr.key = key;
-  j->hdr.F = plan.F; j->hdr.FX = plan.FX; j->hdr.loopMs = plan.loopMs; j->hdr.fps = plan.fps;
-
-  // work buffers
+  // work buffers (first: the RAM budget below is what is left after them)
   j->fbuf = static_cast<float*>(d_malloc(sizeof(float) * 3 * len));
   j->cur = static_cast<uint8_t*>(d_malloc(frameBytes));
   j->tmp = static_cast<uint8_t*>(d_malloc(frameBytes));
   if (!j->fbuf || !j->cur || !j->tmp) return fail("memory (frame buffers)");
 
+  // Plan the loop within the cache budget. An effect with a natural period gets exactly one cycle
+  // (planCycle); others, or a cycle that doesn't fit, up to 20 s with a crossfade (planLoop).
+  const float rate = volfx::rate(seg.speed);
+  const float period = j->fx->period();
+  const uint64_t cap = (uint64_t)cfgMaxKB * 1024;
+  auto memBudget = [&](uint32_t caps, size_t keep) -> uint64_t {
+    size_t fr = heap_caps_get_free_size(caps), blk = heap_caps_get_largest_free_block(caps);
+    size_t a = fr > keep ? fr - keep : 0;
+    if (a > blk) a = blk;
+    return cap < a ? cap : a;
+  };
+  auto fsBudget = [&]() -> uint64_t {
+    size_t total = WLED_FS.totalBytes(), used = WLED_FS.usedBytes();
+    size_t freeFs = total > used ? total - used : 0;
+    uint64_t b = freeFs > FS_MARGIN ? freeFs - FS_MARGIN : 0;
+    if (b > cap) b = cap;
+    return b > CACHE_HDR ? b - CACHE_HDR : 0;
+  };
+  auto planFor = [&](uint64_t b) {
+    LoopPlan c = planCycle(period, rate, frameBytes, b, cfgFps);
+    return c.ok ? c : planLoop(period, rate, frameBytes, b, cfgFps);
+  };
+  LoopPlan plan;
+  char fn[16];
+  if (usePsram()) {
+    j->inMem = true; j->memCaps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    plan = planFor(memBudget(MALLOC_CAP_SPIRAM, PSRAM_MARGIN));
+    if (!plan.ok) return fail("no room in PSRAM for a loop");
+  } else {
+    // one cycle in internal RAM, at the full frame rate, when it fits with DRAM_KEEP left over
+    if (period > 0) {
+      const uint32_t ramCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+      LoopPlan c = planCycle(period, rate, frameBytes, memBudget(ramCaps, DRAM_KEEP), cfgFps, cfgFps);
+      if (!c.ok && st->ready && st->psBuf &&
+          (uint64_t)planCycle(period, rate, frameBytes, cap, cfgFps, cfgFps).storedFrames() * frameBytes <=
+            memBudget(ramCaps, DRAM_KEEP) + st->hdr.storedBytes()) {
+        dropReady(st, idx, false);   // the old loop in RAM makes room for the new one
+        c = planCycle(period, rate, frameBytes, memBudget(ramCaps, DRAM_KEEP), cfgFps, cfgFps);
+      }
+      if (c.ok) { plan = c; j->inMem = true; j->memCaps = ramCaps; }
+    }
+    if (!j->inMem) {
+      const LoopPlan want = planFor(UINT64_MAX / 2);
+      auto shortOf = [&](const LoopPlan& p) { return !p.ok || p.loopMs < want.loopMs || p.fps < want.fps || p.FX > want.FX; };
+      segFileName(fn, idx, true); if (WLED_FS.exists(fn)) WLED_FS.remove(fn);   // rewritten below anyway
+      plan = planFor(fsBudget());
+      // Loops are sized to the space that is left, so the previous loop of this segment usually holds
+      // most of it. It is replaced when this render finishes anyway: drop it now when the new loop
+      // wouldn't get its full length otherwise (also when it isn't loaded: after a reboot, or after a
+      // map change, it is a file nobody plays any more).
+      if (shortOf(plan)) {
+        segFileName(fn, idx, false);
+        if (st->ready || WLED_FS.exists(fn)) { dropReady(st, idx, true); plan = planFor(fsBudget()); }
+      }
+      // still no room: loops of other segment slots that nobody plays now (rendered again when needed)
+      if (!plan.ok) {
+        for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++) {
+          if (i == idx || (segs[i] && (segs[i]->ready || segs[i]->job))) continue;
+          segFileName(fn, i, false); if (WLED_FS.exists(fn)) WLED_FS.remove(fn);
+          segFileName(fn, i, true);  if (WLED_FS.exists(fn)) WLED_FS.remove(fn);
+        }
+        plan = planFor(fsBudget());
+      }
+      if (!plan.ok) return fail("no room on LittleFS for a loop of 4 s or one cycle");
+    }
+  }
+  j->hdr.key = key;
+  j->hdr.F = plan.F; j->hdr.FX = plan.FX; j->hdr.loopMs = plan.loopMs; j->hdr.fps = plan.fps;
+
   // store
   FrameStore* store = nullptr;
-  if (j->usePsram) {
-    j->psBuf = static_cast<uint8_t*>(heap_caps_malloc(plan.storedFrames() * frameBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!j->psBuf) return fail("memory (PSRAM loop)");
+  if (j->inMem) {
+    j->psBuf = static_cast<uint8_t*>(heap_caps_malloc(plan.storedFrames() * frameBytes, j->memCaps));
+    if (!j->psBuf) return fail("memory (loop)");
     j->ps = new (std::nothrow) PsramStore(j->psBuf, frameBytes);
     store = j->ps;
   } else {
@@ -1128,7 +1165,7 @@ bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const Cac
 
 void VolumetricUsermod::finishJob(SegState* st, uint8_t idx) {
   Job* j = st->job;
-  if (j->usePsram) {
+  if (j->inMem) {
     dropReady(st, idx, false);
     st->psBuf = j->psBuf;
     j->psBuf = nullptr;
@@ -1147,7 +1184,7 @@ void VolumetricUsermod::finishJob(SegState* st, uint8_t idx) {
 
 void VolumetricUsermod::runJob(SegState* st, uint8_t idx) {
   Job* j = st->job;
-  FrameStore& store = j->usePsram ? static_cast<FrameStore&>(*j->ps) : static_cast<FrameStore&>(j->file);
+  FrameStore& store = j->inMem ? static_cast<FrameStore&>(*j->ps) : static_cast<FrameStore&>(j->file);
   // render budget shared by all segments of one strip.service() pass
   if (strip.now != passStamp) { passStamp = strip.now; passStart = millis(); }
   bool first = true;

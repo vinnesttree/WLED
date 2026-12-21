@@ -272,6 +272,30 @@ inline LoopPlan planLoop(float periodT, float rate, uint32_t frameBytes, uint64_
   return p;
 }
 
+// One cycle of a periodic effect (period periodT in T units, at `rate` T per second): the loop is
+// exactly one period, so its end runs into its start without a crossfade (FX = 0). At fpsPref, or at
+// fpsMin if only that fits the budget; not ok when the effect has no period or a cycle doesn't fit.
+inline LoopPlan planCycle(float periodT, float rate, uint32_t frameBytes, uint64_t budgetBytes, uint8_t fpsPref,
+                          uint8_t fpsMin = 15) {
+  LoopPlan p;
+  p.rate = rate;
+  if (!(periodT > 0) || !(rate > 0) || frameBytes == 0 || fpsPref == 0) return p;
+  const float Ps = periodT / rate;
+  if (!std::isfinite(Ps) || Ps > 600.0f) return p;
+  const uint32_t loopMs = (uint32_t)floorf(Ps * 1000.0f + 0.5f);
+  if (loopMs == 0) return p;
+  const uint8_t tries[2] = {fpsPref, fpsMin};
+  for (uint8_t fps : tries) {
+    if (fps == 0 || fps > fpsPref) continue;
+    uint32_t F = (uint32_t)floorf(Ps * fps + 0.5f);
+    if (F < 2) F = 2;
+    if ((uint64_t)F * frameBytes > budgetBytes) continue;
+    p.ok = true; p.F = F; p.FX = 0; p.fps = fps; p.loopMs = loopMs;
+    return p;
+  }
+  return p;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Incremental loop renderer
 //
@@ -400,10 +424,11 @@ struct CacheHeader {
     key.mapId = rd32(k + 28); key.layoutCrc = rd32(k + 32); key.fxCrc = rd32(k + 36);
     key.start = rd16(k + 40); key.len = rd16(k + 42);
     F = rd32(in + 56); FX = rd32(in + 60); loopMs = rd32(in + 64); fps = in[68];
-    return key.len == rd16(in + 6) && F >= 2 && FX >= 1 && FX <= F && loopMs > 0;
+    return key.len == rd16(in + 6) && F >= 2 && FX <= F && loopMs > 0;   // FX 0: one whole cycle (planCycle)
   }
   size_t frameBytes() const { return (size_t)key.len * 3; }
   size_t fileBytes() const { return CACHE_HDR + (size_t)(F + FX) * frameBytes(); }
+  size_t storedBytes() const { return (size_t)(F + FX) * frameBytes(); }
 };
 
 // ------------------------------------------------------------------------------------------------

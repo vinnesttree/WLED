@@ -296,6 +296,16 @@ static void testPlan() {
     CHECK(p.ok && p.fps == 15 && (uint64_t)p.storedFrames() * 6144 <= 768 * 1024 && p.loopMs >= 4000, "2048 LEDs: fps=%u L=%u", p.fps, p.loopMs); }
   // too small
   { LoopPlan p = planLoop(0, 1, 6144, 200 * 1024, 25); CHECK(!p.ok, "tiny budget rejected"); }
+  // one cycle (planCycle): exactly one period, no crossfade tail
+  { LoopPlan p = planCycle(1.f / 0.3f, 1.f, 1800, 1u << 30, 25);
+    CHECK(p.ok && p.FX == 0 && p.loopMs == 3333 && p.F == 83 && p.fps == 25, "cycle 3.33 s: L=%u F=%u FX=%u", p.loopMs, p.F, p.FX); }
+  { LoopPlan p = planCycle(1.f / 0.3f, 1.f, 1800, 83 * 1800 - 1, 25);   // 25 fps doesn't fit: 15
+    CHECK(p.ok && p.fps == 15 && p.F == 50, "cycle at 15 fps: F=%u fps=%u", p.F, p.fps); }
+  { LoopPlan p = planCycle(1.f / 0.3f, 1.f, 1800, 83 * 1800 - 1, 25, 25); CHECK(!p.ok, "cycle without fps drop rejected"); }
+  { LoopPlan p = planCycle(0, 1.f, 1800, 1u << 30, 25); CHECK(!p.ok, "no period: no cycle"); }
+  { LoopPlan p = planCycle(2.f, 9.03f, 1800, 1u << 30, 25); CHECK(p.ok && p.F == 6 && p.loopMs == 221, "short cycle: F=%u L=%u", p.F, p.loopMs); }
+  { CacheHeader h; h.key.len = 10; h.F = 83; h.FX = 0; h.loopMs = 3333; h.fps = 25; uint8_t b[CACHE_HDR]; h.encode(b);
+    CacheHeader d; CHECK(d.decode(b) && d.FX == 0 && d.fileBytes() == CACHE_HDR + 83u * 30, "header with FX 0"); }
   // short loops: tail = L/4
   { LoopPlan p = planLoop(0, 1, 100, 100 * 5 * 25, 25); CHECK(p.ok && p.storedFrames() <= 125 && p.loopMs >= 4000, "short: L=%u F=%u FX=%u", p.loopMs, p.F, p.FX);
     double L = p.loopMs / 1000.0; double X = std::min(1.5, L / 4);
@@ -411,6 +421,35 @@ static void testRealEffects() {
     std::printf("  %-26.*s period %6.2f  L %5.2f s  F %3u  %6.3f ms/frame (host)  mean %5.1f\n", nl, nm, fx->period(),
                 p.loopMs / 1000.0, p.F, ms / p.storedFrames(), double(sum) / st.d.size());
     delete fx;
+  }
+  // one cycle of each periodic effect: every played frame is the effect at that time, and the
+  // wrap from the last frame to the first is no bigger a step than the others
+  for (uint8_t k = 0; k < volfx::N_EFFECTS; k++) {
+    const volfx::Info& in = volfx::EFFECTS[k];
+    const volfx::Geom gv = g.geom();
+    volfx::Effect* fx = in.create();
+    volfx::Effect* raw = in.create();
+    fx->setup(gv, 0, len, prm, pal, 1234); raw->setup(gv, 0, len, prm, pal, 1234);
+    const float rate = volfx::rate(prm.speed);
+    LoopPlan p = planCycle(fx->period(), rate, len * 3, 1u << 30, 25);
+    if (!p.ok) { delete fx; delete raw; continue; }
+    MemStore st(p.storedFrames(), len * 3);
+    renderAll(p, *fx, len, st);
+    std::vector<float> o(len * 3);
+    double worst = 0, step = 0, wrap = 0;
+    for (uint32_t a = 0; a < p.F; a++) {
+      raw->render(rate * p.tOf(a), a ? rate * (p.tOf(a) - p.tOf(a - 1)) : 0.f, o.data());
+      double d = 0; for (size_t i = 0; i < len * 3u; i++) d = std::max(d, std::fabs(double(st.at(a)[i]) - toU8(o[i])));
+      worst = std::max(worst, d);
+      const uint8_t* nx = st.at((a + 1) % p.F);
+      double s2 = 0; for (size_t i = 0; i < len * 3u; i++) s2 += std::fabs(double(nx[i]) - st.at(a)[i]);
+      if (a + 1 == p.F) wrap = s2; else step = std::max(step, s2);
+    }
+    const char* nm = in.meta; int nl = 0; while (nm[nl] && nm[nl] != '@') nl++;
+    CHECK(worst <= 1.0, "%.*s: one-cycle frame off by %.0f", nl, nm, worst);
+    CHECK(wrap <= 1.05 * step + len * 3, "%.*s: seam step %.0f vs largest step %.0f", nl, nm, wrap, step);
+    std::printf("  %-26.*s one cycle: L %5.2f s  F %3u  seam step %8.0f  largest step %8.0f\n", nl, nm, p.loopMs / 1000.0, p.F, wrap, step);
+    delete fx; delete raw;
   }
 }
 #endif

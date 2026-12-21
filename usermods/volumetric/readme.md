@@ -117,9 +117,14 @@ The 3D effects are too heavy to compute live on an ESP32, so the usermod renders
 when it is selected (or ~0.6 s after a slider, colour, palette, segment or map change) and plays it
 back, interpolating between frames at WLED's frame rate:
 
-* loop length 20 s (or a whole number of the effect's natural period), 25 frames/s (configurable),
-  shortened to fit the cache (minimum 4 s; the frame rate drops to 15 if that gives a longer loop);
-* the last 1.5 s are crossfaded into the start, so the loop has no visible seam;
+* effects with a natural period (Candy Stripes, Vortex, Polka Dots, Garland, Map Status, Sweep Test)
+  store exactly **one cycle** at 25 frames/s (configurable; 15 if only that fits): the end runs into
+  the start, so there is no crossfade. On a board without PSRAM the cycle is kept in **internal RAM**
+  when it fits at the full frame rate with 64 KB left free for WLED (given back while the scan
+  pattern runs), otherwise on LittleFS;
+* other effects, or a cycle too long for the cache: loop length 20 s (or a whole number of periods),
+  shortened to fit the cache (minimum 4 s; the frame rate drops to 15 if that gives a longer loop),
+  and the last 1.5 s are crossfaded into the start, so the loop has no visible seam;
 * rendering runs in ~10 ms slices per frame, so WLED stays responsive. A dim progress bar shows while
   the first loop renders; a changed effect keeps showing the previous loop until the new one is ready,
   unless LittleFS has no room for the new loop at full length beside it: then the old loop file is
@@ -176,7 +181,7 @@ The Info page shows the map status ("3D map").
 |---|---|
 | `GET /vol` | phone page |
 | `GET /vol/peek` | 3D Peek: the map's LEDs in 3D, coloured live from WLED's liveview WebSocket |
-| `GET /vol/state` | `{"n", "scan": {"on", "level", "level_max", "t_ms"}, "map": {"present", "n", "id", "measured", "placed", "span_cm"}, "engine": {"present", "bytes"}, "https": {"on", "port", "error"}, "fx", "fw": "vol-4", "render": {"fs_free", "fs_total", "heap_free", "heap_block", "segments": [{"seg", "state" (rendering, ready, failed, waiting), "progress" (%), "loop_s", "why" (why a render couldn't start)}]}}` |
+| `GET /vol/state` | `{"n", "scan": {"on", "level", "level_max", "t_ms"}, "map": {"present", "n", "id", "measured", "placed", "span_cm"}, "engine": {"present", "bytes"}, "https": {"on", "port", "error"}, "fx", "fw": "vol-4", "render": {"fs_free", "fs_total", "heap_free", "heap_block", "segments": [{"seg", "state" (rendering, ready, failed, waiting), "progress" (%), "loop_s", "fps", "cycle" (one whole cycle), "store" (ram, psram, file), "why" (why a render couldn't start)}]}}` |
 | `POST /vol/https` | `{"on": true}` / `{"on": false}`: start or stop the HTTPS server (port 443) → state |
 | `POST /vol/scan` | `{"on": true, "level": 48}` / `{"on": false}` → state (409 during realtime) |
 | `POST /vol/map` | binary `VMAP` v1 map (`application/octet-stream`) → state; 400 if invalid |
