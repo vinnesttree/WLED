@@ -22,7 +22,7 @@ ESP32 only (classic, S2, S3, C3, …).
 4. **Save it to WLED.** The map is stored on the ESP32. You can view it in 3D, turn it upright by
    hand, or upload a TreeLights `map.json` instead.
 5. **Pick a "3D …" effect.** The ESP32 renders the effect once as a seamless loop (one exact cycle
-   for repeating effects) and plays it back. WLED's **Peek** shows the tree in 3D with the live
+   at 50 frames/s for repeating effects) and plays it back. WLED's **Peek** shows the tree in 3D with the live
    colours.
 
 ## Enable

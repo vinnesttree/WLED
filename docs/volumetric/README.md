@@ -122,10 +122,12 @@ when it is selected (or ~0.6 s after a slider, colour, palette, segment or map c
 back, interpolating between frames at WLED's frame rate:
 
 * effects with a natural period (Candy Stripes, Vortex, Polka Dots, Garland, Map Status, Sweep Test)
-  store exactly **one cycle** at 25 frames/s (configurable; 15 if only that fits): the end runs into
-  the start, so there is no crossfade. On a board without PSRAM the cycle is kept in **internal RAM**
-  when it fits at the full frame rate with 64 KB left free for WLED (given back while the scan
-  pattern runs), otherwise on LittleFS;
+  store exactly **one cycle** at 50 frames/s when it fits (else the configured rate, else 15): the end
+  runs into the start, so there is no crossfade. A cycle is short, and frames this close together keep
+  hard colour edges (e.g. the C9 palette) from blending into each other while WLED interpolates between
+  stored frames during playback. On a board without PSRAM the cycle is kept in **internal RAM** when it
+  fits there at the best frame rate it could get (with 64 KB left free for WLED; given back while the
+  scan pattern runs), otherwise on LittleFS;
 * other effects, or a cycle too long for the cache: loop length 20 s (or a whole number of periods),
   shortened to fit the cache (minimum 4 s; the frame rate drops to 15 if that gives a longer loop),
   and the last 1.5 s are crossfaded into the start, so the loop has no visible seam;

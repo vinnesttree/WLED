@@ -1092,7 +1092,7 @@ bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const Cac
     return b > CACHE_HDR ? b - CACHE_HDR : 0;
   };
   auto planFor = [&](uint64_t b) {
-    LoopPlan c = planCycle(period, rate, frameBytes, b, cfgFps);
+    LoopPlan c = planCycle(period, rate, frameBytes, b, cfgFps, 15, CYCLE_FPS);
     return c.ok ? c : planLoop(period, rate, frameBytes, b, cfgFps);
   };
   LoopPlan plan;
@@ -1102,20 +1102,25 @@ bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const Cac
     plan = planFor(memBudget(MALLOC_CAP_SPIRAM, PSRAM_MARGIN));
     if (!plan.ok) return fail("no room in PSRAM for a loop");
   } else {
-    // one cycle in internal RAM, at the full frame rate, when it fits with DRAM_KEEP left over
+    // One cycle in internal RAM (at least the configured frame rate, with DRAM_KEEP left over). Used
+    // when it reaches the frame rate the loop would get at best; otherwise LittleFS, unless that
+    // ends up with no more frames per second than RAM.
+    const uint32_t ramCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    LoopPlan ram;
+    const LoopPlan want = planFor(UINT64_MAX / 2);
     if (period > 0) {
-      const uint32_t ramCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-      LoopPlan c = planCycle(period, rate, frameBytes, memBudget(ramCaps, DRAM_KEEP), cfgFps, cfgFps);
-      if (!c.ok && st->ready && st->psBuf &&
-          (uint64_t)planCycle(period, rate, frameBytes, cap, cfgFps, cfgFps).storedFrames() * frameBytes <=
-            memBudget(ramCaps, DRAM_KEEP) + st->hdr.storedBytes()) {
+      auto ramPlan = [&]() { return planCycle(period, rate, frameBytes, memBudget(ramCaps, DRAM_KEEP), cfgFps, cfgFps, CYCLE_FPS); };
+      ram = ramPlan();
+      if ((!ram.ok || ram.fps < want.fps) && st->ready && st->psBuf &&
+          (uint64_t)want.storedFrames() * frameBytes <= memBudget(ramCaps, DRAM_KEEP) + st->hdr.storedBytes()) {
         dropReady(st, idx, false);   // the old loop in RAM makes room for the new one
-        c = planCycle(period, rate, frameBytes, memBudget(ramCaps, DRAM_KEEP), cfgFps, cfgFps);
+        ram = ramPlan();
       }
-      if (c.ok) { plan = c; j->inMem = true; j->memCaps = ramCaps; }
     }
-    if (!j->inMem) {
-      const LoopPlan want = planFor(UINT64_MAX / 2);
+    bool useRam = ram.ok && ram.fps >= want.fps;
+    if (useRam) {
+      plan = ram;
+    } else {
       auto shortOf = [&](const LoopPlan& p) { return !p.ok || p.loopMs < want.loopMs || p.fps < want.fps || p.FX > want.FX; };
       segFileName(fn, idx, true); if (WLED_FS.exists(fn)) WLED_FS.remove(fn);   // rewritten below anyway
       plan = planFor(fsBudget());
@@ -1136,8 +1141,10 @@ bool VolumetricUsermod::startJob(SegState* st, uint8_t idx, uint8_t k, const Cac
         }
         plan = planFor(fsBudget());
       }
-      if (!plan.ok) return fail("no room on LittleFS for a loop of 4 s or one cycle");
+      if (ram.ok && (!plan.ok || plan.fps <= ram.fps)) { plan = ram; useRam = true; }
+      else if (!plan.ok) return fail("no room on LittleFS for a loop of 4 s or one cycle");
     }
+    if (useRam) { j->inMem = true; j->memCaps = ramCaps; }
   }
   j->hdr.key = key;
   j->hdr.F = plan.F; j->hdr.FX = plan.FX; j->hdr.loopMs = plan.loopMs; j->hdr.fps = plan.fps;

@@ -303,6 +303,10 @@ static void testPlan() {
     CHECK(p.ok && p.fps == 15 && p.F == 50, "cycle at 15 fps: F=%u fps=%u", p.F, p.fps); }
   { LoopPlan p = planCycle(1.f / 0.3f, 1.f, 1800, 83 * 1800 - 1, 25, 25); CHECK(!p.ok, "cycle without fps drop rejected"); }
   { LoopPlan p = planCycle(0, 1.f, 1800, 1u << 30, 25); CHECK(!p.ok, "no period: no cycle"); }
+  { LoopPlan p = planCycle(1.f / 0.3f, 1.f, 1800, 1u << 30, 25, 15, CYCLE_FPS);
+    CHECK(p.ok && p.fps == 50 && p.F == 167, "cycle at 50 fps when it fits: F=%u fps=%u", p.F, p.fps); }
+  { LoopPlan p = planCycle(1.f / 0.3f, 1.f, 1800, 167 * 1800 - 1, 25, 15, CYCLE_FPS);
+    CHECK(p.ok && p.fps == 25 && p.F == 83, "cycle back to 25 fps: F=%u fps=%u", p.F, p.fps); }
   { LoopPlan p = planCycle(2.f, 9.03f, 1800, 1u << 30, 25); CHECK(p.ok && p.F == 6 && p.loopMs == 221, "short cycle: F=%u L=%u", p.F, p.loopMs); }
   { CacheHeader h; h.key.len = 10; h.F = 83; h.FX = 0; h.loopMs = 3333; h.fps = 25; uint8_t b[CACHE_HDR]; h.encode(b);
     CacheHeader d; CHECK(d.decode(b) && d.FX == 0 && d.fileBytes() == CACHE_HDR + 83u * 30, "header with FX 0"); }

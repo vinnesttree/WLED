@@ -273,10 +273,11 @@ inline LoopPlan planLoop(float periodT, float rate, uint32_t frameBytes, uint64_
 }
 
 // One cycle of a periodic effect (period periodT in T units, at `rate` T per second): the loop is
-// exactly one period, so its end runs into its start without a crossfade (FX = 0). At fpsPref, or at
-// fpsMin if only that fits the budget; not ok when the effect has no period or a cycle doesn't fit.
+// exactly one period, so its end runs into its start without a crossfade (FX = 0). At fpsMax if that
+// fits the budget (a cycle is short, and frames close together keep hard colour edges from blending
+// during playback), else fpsPref, else fpsMin; not ok when the effect has no period or a cycle doesn't fit.
 inline LoopPlan planCycle(float periodT, float rate, uint32_t frameBytes, uint64_t budgetBytes, uint8_t fpsPref,
-                          uint8_t fpsMin = 15) {
+                          uint8_t fpsMin = 15, uint8_t fpsMax = 0) {
   LoopPlan p;
   p.rate = rate;
   if (!(periodT > 0) || !(rate > 0) || frameBytes == 0 || fpsPref == 0) return p;
@@ -284,9 +285,10 @@ inline LoopPlan planCycle(float periodT, float rate, uint32_t frameBytes, uint64
   if (!std::isfinite(Ps) || Ps > 600.0f) return p;
   const uint32_t loopMs = (uint32_t)floorf(Ps * 1000.0f + 0.5f);
   if (loopMs == 0) return p;
-  const uint8_t tries[2] = {fpsPref, fpsMin};
+  const uint8_t top = fpsMax > fpsPref ? fpsMax : fpsPref;
+  const uint8_t tries[3] = {top, fpsPref, fpsMin};
   for (uint8_t fps : tries) {
-    if (fps == 0 || fps > fpsPref) continue;
+    if (fps == 0 || fps > top) continue;
     uint32_t F = (uint32_t)floorf(Ps * fps + 0.5f);
     if (F < 2) F = 2;
     if ((uint64_t)F * frameBytes > budgetBytes) continue;
@@ -381,7 +383,8 @@ inline uint8_t lerp8(uint8_t x, uint8_t y, uint8_t frac) { return (uint8_t)((x *
 // ------------------------------------------------------------------------------------------------
 // Cache key + header
 // ------------------------------------------------------------------------------------------------
-constexpr uint8_t CACHE_FMT = 1;
+constexpr uint8_t CACHE_FMT = 2;   // 2: one-cycle loops (planCycle), at up to CYCLE_FPS
+constexpr uint8_t CYCLE_FPS = 50;  // frame rate of one-cycle loops when they fit
 struct CacheKey {
   uint8_t fx = 0, speed = 0, intensity = 0, c1 = 0, c2 = 0, c3 = 0, checks = 0;
   uint8_t palId = 0, palBlend = 0, fpsPref = 0;
