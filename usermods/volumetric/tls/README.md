@@ -1,7 +1,7 @@
 # tls/ — HTTPS for the scan page
 
 `vol_tls.cpp`/`vol_tls.h`: a TLS terminator in front of WLED's web server, and a maker of the
-device's key and self-signed certificate (see `../readme.md`, HTTPS). Portable: BSD sockets (lwIP on
+device's key and self-signed certificate (see `docs/volumetric/README.md`, HTTPS). Portable: BSD sockets (lwIP on
 the ESP32, POSIX on a PC) and BearSSL.
 
 `bearssl/`: a subset of [BearSSL](https://bearssl.org) 0.6 by Thomas Pornin (MIT, `bearssl/LICENSE.txt`),

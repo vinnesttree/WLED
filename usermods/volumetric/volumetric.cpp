@@ -1,5 +1,5 @@
 // Volumetric usermod: walk-around 3D scanning (pattern overlay + HTTP API + map storage) and
-// pre-rendered 3D effects (loop cache in PSRAM or on LittleFS). See readme.md.
+// pre-rendered 3D effects (loop cache in PSRAM or on LittleFS). See docs/volumetric/README.md.
 #include "wled.h"
 
 #if !defined(ARDUINO_ARCH_ESP32)
