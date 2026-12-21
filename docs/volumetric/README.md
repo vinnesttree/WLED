@@ -33,7 +33,7 @@ The phone page is generated from `web/` into `vol_assets.h` by `tools/embed_asse
 shows a minimal fallback page.
 
 The page's engine download is pinned to the last commit of `assets/WLED_volumetric_engine.wasm.gz`
-(`https://cdn.jsdelivr.net/gh/vinnesttree/WLED@<commit>/usermods/volumetric/assets/…`, and the same
+(`https://cdn.jsdelivr.net/gh/vinnesttree/WLED-Volumetric@<commit>/usermods/volumetric/assets/…`, and the same
 commit on `raw.githubusercontent.com`), so **commit and push the engine before building the
 firmware**. If the file differs from its last commit (or isn't in git), the script warns and the page
 offers only the file.
