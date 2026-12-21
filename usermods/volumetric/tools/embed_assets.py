@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 ENGINE = "assets/WLED_volumetric_engine.wasm.gz"
-REPO = "vinnesttree/WLED"
+REPO = "vinnesttree/WLED-Volumetric"
 
 
 _LIB_PATH: str | None = None  # set by PlatformIO (the library's folder)
