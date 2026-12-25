@@ -40,8 +40,8 @@ offers only the file.
 
 ## Scanning with the phone
 
-1. In WLED's UI, open **Info** and press **3D scan → Open** (or go to `http://<wled-ip>/vol`; the
-   usermod's settings page has the same button). Chrome on Android or Safari 16.4+.
+1. In WLED's UI, open **Config → Usermods** and press **Open 3D scan** under *Volumetric* (or go to
+   `http://<wled-ip>/vol`). Chrome on Android or Safari 16.4+.
 2. **Install the engine** (first time only): the page asks for the scan engine; press **Download the
    engine**. The phone needs internet for this, once (mobile data, or a Wi-Fi with internet, while it
    still reaches WLED): the page downloads this firmware's engine from jsDelivr (or GitHub if that
@@ -173,13 +173,16 @@ included.
 
 | key | default | |
 |---|---|---|
+| `enabled` | true | show the 3D effects in WLED's effect list; a change needs a reboot (tick **Reboot after save?**) |
 | `level` | 48 | default pattern level (6–255) |
 | `cache_fps` | 25 | frames per second of the pre-rendered loops (15–50) |
 | `max_cache_kb` | 768 | cache size per segment (KB), PSRAM or LittleFS |
 | `use_psram` | true | cache in PSRAM when the board has it |
 | `slice_ms` | 10 | render time per WLED frame (ms) |
 
-The Info page shows the map status ("3D map").
+With `enabled` off, the 3D effects are not registered at all, so WLED treats their ids as unused: a
+preset that uses one gets another effect or Solid until `enabled` is on again. The scan page and the
+saved map keep working.
 
 ## HTTP API
 

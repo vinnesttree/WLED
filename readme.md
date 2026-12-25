@@ -10,8 +10,8 @@ the scan engine. The scan and the effects are a port of [TreeLights](https://git
 
 **How it works**
 
-1. **Start the scan** from WLED's UI (**Info → 3D scan**). The first time, the page installs the scan
-   engine onto WLED.
+1. **Start the scan** from WLED's UI (**Config → Usermods → Open 3D scan**). The first time, the page
+   installs the scan engine onto WLED.
 2. **Walk around the tree.** WLED blinks a coded pattern so each LED gives away its number, and the
    phone films the tree while you walk once around it. A ring on screen shows which sides are done.
 3. **Build the map.** The phone works out where every LED is in 3D, using its motion sensor for

@@ -114,7 +114,7 @@ Promise.all([
   fetch("/json/info").then((r) => r.json()).catch(() => ({})),
 ]).then(([buf, info]) => {
   cnt = buf ? decode(buf) : 0;
-  if (!cnt) { msg.textContent = "No 3D map yet: scan the tree first (Info → 3D scan)."; return; }
+  if (!cnt) { msg.textContent = "No 3D map yet: scan the tree first (Config → Usermods → Volumetric → Open 3D scan)."; return; }
   msg.remove();
   resize();
   live((info.leds && info.leds.count) || n);
