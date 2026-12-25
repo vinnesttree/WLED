@@ -1,0 +1,142 @@
+name: Volumetric Release
+
+# Builds WLED's ESP32 release targets with the volumetric usermod added and publishes them, with the
+# scan engine, as a pre-release. The release text is docs/volumetric/release-notes.md.
+#
+# It publishes directly, not as a draft: the tag is then created with GITHUB_TOKEN, which doesn't start
+# other workflows. A tag created by a person starts release.yml, which replaces the release's text and
+# files with WLED's own.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'New tag for the release, e.g. 17.0.0-dev5.2'
+        required: true
+        type: string
+      title:
+        description: 'Release title, e.g. Second release'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+
+  check_tag:
+    name: Check Tag
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Refuse a tag that is invalid or already used
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        if ! [[ "$TAG" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
+          echo "::error::'$TAG' is not a valid tag name"; exit 1
+        fi
+        # lists every tag that starts with $TAG, so look for the exact one
+        gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref' > refs.txt
+        if grep -qxF "refs/tags/$TAG" refs.txt; then
+          echo "::error::tag '$TAG' already exists"; exit 1
+        fi
+
+  build:
+    name: Build ${{ matrix.environment }}
+    runs-on: ubuntu-24.04
+    needs: check_tag
+    strategy:
+      fail-fast: false  # show every target that doesn't build, not only the first
+      matrix:
+        # The ESP32 targets of .github/platformio_release.ini.template, one per release file name
+        # (e.g. esp32dev and esp32dev_debug both make WLED_<version>_ESP32.bin). No ESP8266: the usermod
+        # needs an ESP32.
+        environment:
+          - esp32dev
+          - esp32_eth
+          - esp32_wrover
+          - lolin_s2_mini
+          - esp32c3dev
+          - esp32S3_wroom2
+          - esp32s3dev_16MB_opi
+          - esp32s3dev_8MB_opi
+          - esp32s3dev_8MB_none
+          - esp32s3_4M_qspi
+          - esp32dev_hub75
+          - adafruit_matrixportal_esp32s3
+          - esp32s3dev_16MB_opi_hub75
+          - esp32s3dev_4MB_qspi_hub75
+          - waveshare_esp32s3_32MB_hub75
+    steps:
+    - name: Check out the code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # embed_assets.py pins the engine download to the last commit that changed it
+        filter: 'blob:none'
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version-file: '.nvmrc'
+        cache: 'npm'
+    - name: Install Node.js dependencies
+      run: npm ci
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+        cache: 'pip'
+    - name: Install PlatformIO
+      run: pip install -r requirements.txt
+    - name: Add the volumetric usermod to the target's own usermods
+      env:
+        BUILD_ENV: ${{ matrix.environment }}
+      run: |
+        {
+          echo "[env:volumetric_release]"
+          echo "extends = env:$BUILD_ENV"
+          echo "custom_usermods ="
+          echo "  \${env:$BUILD_ENV.custom_usermods}"
+          echo "  volumetric"
+        } > platformio_override.ini
+        cat platformio_override.ini
+    - name: Build firmware
+      run: pio run -e volumetric_release
+    - name: Upload firmware
+      uses: actions/upload-artifact@v4
+      with:
+        name: firmware-${{ matrix.environment }}
+        path: build_output/release/*.bin
+        if-no-files-found: error
+
+  release:
+    name: Publish Release
+    runs-on: ubuntu-24.04
+    needs: build
+    permissions:
+      contents: write  # create the tag and the release
+    steps:
+    - name: Check out the code
+      uses: actions/checkout@v4
+    - name: Download the firmware
+      uses: actions/download-artifact@v4
+      with:
+        pattern: firmware-*
+        path: release
+        merge-multiple: true
+    - name: Add the scan engine and the checksums
+      run: |
+        cp usermods/volumetric/assets/WLED_volumetric_engine.wasm.gz release/
+        cd release
+        sha256sum -- *.bin *.wasm.gz > SHA256SUMS.txt
+        cat SHA256SUMS.txt
+    - name: Publish the pre-release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+        TITLE: ${{ inputs.title }}
+      run: |
+        gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          --title "$TITLE" --notes-file docs/volumetric/release-notes.md --prerelease

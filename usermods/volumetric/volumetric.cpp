@@ -215,6 +215,7 @@ struct SegState {
 class VolumetricUsermod : public Usermod {
  public:
   // config
+  bool cfgEnabled = true;                    // add the 3D effects to WLED's list (read in setup(): applies after a restart)
   uint8_t cfgLevel = LEVEL_DEFAULT;
   uint8_t cfgFps = 25;
   uint16_t cfgMaxKB = 768;
@@ -328,7 +329,8 @@ constexpr auto TRAMPS = makeTramps(std::make_index_sequence<MAX_TRAMPOLINES>{});
 // setup / loop
 // ---------------------------------------------------------------------------------------------
 void VolumetricUsermod::setup() {
-  fxCount = volfx::N_EFFECTS < MAX_TRAMPOLINES ? volfx::N_EFFECTS : MAX_TRAMPOLINES;
+  // turned off: no effects, so none in WLED's effect list
+  if (cfgEnabled) fxCount = volfx::N_EFFECTS < MAX_TRAMPOLINES ? volfx::N_EFFECTS : MAX_TRAMPOLINES;
   for (uint8_t k = 0; k < fxCount; k++) {
     fxId[k] = strip.addEffect(255, TRAMPS[k], volfx::EFFECTS[k].meta);
     if (fxId[k] != 255) fxRegistered++;
@@ -815,20 +817,9 @@ void VolumetricUsermod::registerHttp() {
 // info / config
 // ---------------------------------------------------------------------------------------------
 void VolumetricUsermod::addToJsonInfo(JsonObject& root) {
-  JsonObject user = root[F("u")];
-  if (user.isNull()) user = root.createNestedObject(F("u"));
-  // a button that opens the scan page (WLED shows these values as HTML)
-  JsonArray btn = user.createNestedArray(F("3D scan"));
-  btn.add(F("<button class=\"btn btn-xs\" onclick=\"location.href='/vol'\">Open</button>"));
-  JsonArray arr = user.createNestedArray(F("3D map"));
-  if (mapPresent) {
-    char b[48];
-    snprintf_P(b, sizeof(b), PSTR("%u LEDs, %u placed"), (unsigned)mapInfo.n, (unsigned)mapInfo.placed);
-    arr.add(b);
-  } else arr.add(F("none (synthetic cone)"));
-  if (scan.on) btn.add(F(" (pattern running)"));
-  // with a map, the UI's Peek shows it in 3D while one of these effects is selected
-  if (VOL_HAVE_PAGE && mapPresent) {
+  // Not shown on the Info page (that is the "u" object): with a map, the UI's Peek shows it in 3D while
+  // one of these effects is selected
+  if (VOL_HAVE_PAGE && mapPresent && fxRegistered) {
     JsonObject vol = root.createNestedObject(F("vol"));
     vol[F("peek")] = F("/vol/peek");
     JsonArray fx = vol.createNestedArray(F("fx"));
@@ -837,8 +828,9 @@ void VolumetricUsermod::addToJsonInfo(JsonObject& root) {
 }
 
 void VolumetricUsermod::appendConfigData(Print& s) {
-  // a button to the scan page above the usermod's settings
-  s.print(F("addInfo('Volumetric:level',0,'','<button type=\"button\" onclick=\"location.href=\\'/vol\\'\">Open 3D scan</button><br>');"));
+  // below the "enabled" checkbox (field 1; field 0 is its hidden twin): a note and a button to the scan page
+  s.print(F("addInfo('Volumetric:enabled',1,'<i>3D effects in the effect list (change requires reboot)</i><br>"
+            "<button type=\"button\" onclick=\"location.href=\\'/vol\\'\">Open 3D scan</button>');"));
 }
 
 void VolumetricUsermod::addToConfig(JsonObject& root) {
@@ -856,6 +848,7 @@ void VolumetricUsermod::addToConfig(JsonObject& root) {
     }
   }
   JsonObject top = root.createNestedObject(FPSTR(NAME));
+  top[F("enabled")] = cfgEnabled;
   top[F("level")] = cfgLevel;
   top[F("cache_fps")] = cfgFps;
   top[F("max_cache_kb")] = cfgMaxKB;
@@ -866,6 +859,7 @@ void VolumetricUsermod::addToConfig(JsonObject& root) {
 bool VolumetricUsermod::readFromConfig(JsonObject& root) {
   JsonObject top = root[FPSTR(NAME)];
   bool complete = !top.isNull();
+  complete &= getJsonValue(top[F("enabled")], cfgEnabled, true);
   complete &= getJsonValue(top[F("level")], cfgLevel, LEVEL_DEFAULT);
   complete &= getJsonValue(top[F("cache_fps")], cfgFps, (uint8_t)25);
   complete &= getJsonValue(top[F("max_cache_kb")], cfgMaxKB, (uint16_t)768);

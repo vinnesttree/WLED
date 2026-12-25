@@ -12,8 +12,9 @@ ESP32 only (classic, S2, S3, C3, …).
 
 ## How it works
 
-1. **Start the scan.** In WLED's UI open **Info → 3D scan → Open**. The first time, the page installs
-   the scan engine onto WLED with **Download the engine** (or from a file, offline).
+1. **Start the scan.** In WLED's UI open **Config → Usermods** and press **Open 3D scan**. The first
+   time, the page installs the scan engine onto WLED with **Download the engine** (or from a file,
+   offline).
 2. **Walk around the tree.** WLED blinks a coded pattern on the LEDs, so every LED gives away its
    number. The phone films the tree while you walk once around it. A ring on screen shows which sides
    are done and how many LEDs have been found.
