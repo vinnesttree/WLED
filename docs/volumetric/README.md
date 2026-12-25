@@ -230,6 +230,13 @@ and then the firmware (the page checks the installed engine by its SHA-256):
     python3 tools/build_engine.py      # needs rustup target wasm32-unknown-unknown
                                        # -> assets/WLED_volumetric_engine.wasm.gz
 
+## Releases
+
+The GitHub workflow **Volumetric Release** (`.github/workflows/volumetric-release.yml`) builds WLED's
+ESP32 release targets with this usermod added and publishes them as a pre-release, with the scan engine
+and `SHA256SUMS.txt`. Update the release text in `docs/volumetric/release-notes.md` on `main`, then run
+the workflow from the repository's **Actions** tab with a new tag and a title.
+
 ## Tests
 
 `test/host/run.sh` runs the host tests of the portable core (`vol_core.h`: pattern, map format,
